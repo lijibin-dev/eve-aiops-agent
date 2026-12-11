@@ -1,0 +1,26 @@
+{
+  "incident_count": 1,
+  "device_id": "00000000-0000-4000-8000-000000000001",
+  "peer": "192.0.2.1",
+  "vrf": "BLUE",
+  "afi": "IPv4 Unicast",
+  "local_port": "Ethernet1",
+  "remote_device_id": "00000000-0000-4000-8000-000000000002",
+  "remote_port": "Ethernet5",
+  "primary_timeline": [
+    ["leaf-101", "interface_down", "2026-12-11T09:41:58Z"],
+    ["leaf-102", "bgp_down", "2026-12-11T09:42:02Z"],
+    ["leaf-103", "interface_up", "2026-12-11T09:42:09Z"],
+    ["leaf-104", "bgp_established", "2026-12-11T09:42:18Z"]
+  ],
+  "corroborating_log_id": "spine-201",
+  "variants": {
+    "baseline": ["supported", "interface_first", "recovered", "description_only"],
+    "reordered_retry": ["supported", "interface_first", "recovered", "description_only"],
+    "wrong_vrf": ["unproven", "interface_first", "recovered", "description_only"],
+    "clock_overlap": ["supported", "uncertain", "recovered", "description_only"],
+    "future_snapshot": ["unproven", "interface_first", "recovered", "description_only"],
+    "missing_bgp_up": ["supported", "interface_first", "awaiting_bgp", "description_only"],
+    "peer_removed": ["supported", "interface_first", "recovered", "competing_change"]
+  }
+}

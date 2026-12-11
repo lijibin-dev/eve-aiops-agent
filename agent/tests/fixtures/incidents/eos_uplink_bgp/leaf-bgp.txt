@@ -1,0 +1,4 @@
+BGP summary information for VRF BLUE
+Router identifier 198.51.100.10, local AS number 65100
+Neighbor V AS MsgRcvd MsgSent InQ OutQ Up/Down State PfxRcd PfxAcc PfxAdv
+192.0.2.1 4 65101 50 51 0 0 1d Estab 3 3 3
