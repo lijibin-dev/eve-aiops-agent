@@ -56,3 +56,20 @@ PYTHONPATH=. python tests/benchmark_qwen.py --runs 20 --queue-metrics --output /
 ```
 
 固定 BLUE 首次请求 SHA-256 为 `e56ba29ce7f570399d9fd36f31ff708baea498277103366148953ffbfece024e`。本次原始 JSONL 的 SHA-256 为 `cebb596c6a83c8f22544b28ce8226f0c2646e420f3caab02df824f4816c2d9d6`。
+
+## 2026-12-12 跨 VRF 因果表述复测
+
+针对上次 RED 结果中的“仅为时间巧合”，当故障时刻仅能找到其他 VRF 的路由时，平台限定因果判词并检查引用的路由 ID。Qwen 生成反证、缺失证据和只读核查步骤。页面将该判词标为“跨 VRF 证据判定”。首次复测曾出现“上联导致中断，但因果关系待查”的矛盾说法，这一输出与原错误均已纳入发布前回归。无效输出最多重试一次，两次无效返回 502。历史版本保留原文。
+
+| 入口及案例 | 任务 ID | 耗时（秒） | 判词模板 |
+| --- | --- | ---: | --- |
+| Mac 常规入口 BLUE | `a27a1c5a-8f28-4c50-942b-885f832ef9e0` | 17.760 | `eos-uplink-schema-v1` |
+| Mac 常规入口 RED | `7c468c27-6e3f-4791-8b3e-440f177b4d5e` | 15.700 | `eos-uplink-schema-vrf-v2` |
+| 500-token 基准 BLUE | `489e1be6-e2c6-41d2-8d45-6e77c265275a` | 15.586 | `eos-uplink-schema-v1` |
+| 500-token 基准 RED | `e14949a8-3e6b-4c56-9314-aa4c8253cea0` | 9.974 | `eos-uplink-schema-vrf-v2` |
+| 500-token 基准 RED | `a4b10b59-918e-4966-95b1-9bf87f75e2ab` | 9.797 | `eos-uplink-schema-vrf-v2` |
+| 500-token 基准 RED | `a842822a-3cb9-4d4d-a0ab-bab0c445a15f` | 9.777 | `eos-uplink-schema-vrf-v2` |
+
+Mac RED 保存的判词为“缺少目标 VRF 中该邻居到出接口的映射，上联中断与 BGP 邻居中断的因果关系待查”。Qwen 引用 BLUE 直连路由 `4ae54253-307d-5743-8148-1de1e8ab4a92` 说明缺口，并建议核对 RED 的 RIB 与 BGP 邻居本地接口。原 500-token 条件下三次 RED 均首次生成通过。BLUE 正例在两个入口继续返回两端链路的核查建议。上节的 20 次性能数据属于原版基准。
+
+使用同一份合成样例，通过 `tests/verify_qwen_cases.py` 复核常规输出；运行 `tests/benchmark_qwen.py --runs 1 --red-runs 3 --output /tmp/a08-vrf-v2.jsonl` 可复现短输出对照。真实模型为 `local-chat`。原始记录在本机 `reports/phase1/cross-vrf-verdict-mac.json` 和 `reports/phase1/cross-vrf-verdict-release.jsonl`。现场网工仍需独立审查建议。
