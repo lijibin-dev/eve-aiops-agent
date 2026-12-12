@@ -99,6 +99,46 @@ class PipelineTests(unittest.TestCase):
     def test_wrong_vrf(self):
         self.run_case("wrong_vrf")
 
+    def test_cross_vrf_causal_verdict_is_checked_before_publication(self):
+        client = self.run_case("wrong_vrf")
+        path = "/api/incidents/leaf-102/analyses"
+        report = client.get("/api/incidents/leaf-102").json()
+        route = report["mapping_context"]["other_routes"][0]["id"]
+        original = "VRF RED 邻居可能经由其他端口连接，接口中断导致 BGP 中断仅为时间巧合。"
+        for mode in ("json_schema", "prompt"):
+            with self.subTest(mode=mode), patch.dict(os.environ, {
+                "AIOPS_QWEN_BASE_URL": "http://localhost/v1", "AIOPS_QWEN_MODEL": "stub",
+                "AIOPS_QWEN_OUTPUT_MODE": mode,
+            }):
+                ref = f"E{report['evidence_ids'].index(route) + 1}" if mode == "json_schema" else route
+                def reply(conclusion, check="请查 RED 路由表。", evidence_id=ref):
+                    def cite(text):
+                        return {"text": text, "evidence_ids": [ref]}
+                    advice = {"facts": [cite("同期存在 BLUE 路由。")],
+                              "hypotheses": [{"text": conclusion, "evidence_ids": [evidence_id]}],
+                              "counterevidence": [], "missing_evidence": ["RED 实际出接口。"],
+                              "next_checks": [cite(check)]}
+                    return {"choices": [{"message": {"content": json.dumps(advice)}}]}
+                valid = model.CROSS_VRF_ASSESSMENT
+                history = client.get(path).json()
+                bad_ref = next(r for r in report["evidence_ids"] if r != route)
+                if mode == "json_schema":
+                    bad_ref = f"E{report['evidence_ids'].index(bad_ref) + 1}"
+                for invalid in (reply(original), reply(valid, "核查接口，两者没有因果关系。"),
+                                reply(valid, "Ethernet1 中断导致 RED 的 BGP 会话断开。"),
+                                reply("Ethernet1 导致 BGP 中断，但因果关系待查。"),
+                                reply(valid, evidence_id=bad_ref)):
+                    with patch.object(model, "complete", return_value=invalid) as infer:
+                        self.assertEqual(client.post(path).status_code, 502)
+                        self.assertEqual(infer.call_count, 2)
+                    self.assertEqual(client.get(path).json(), history)
+                with patch.object(model, "complete", side_effect=[reply(original), reply(valid)]) as infer:
+                    corrected = client.post(path)
+                self.assertEqual(corrected.status_code, 200)
+                self.assertEqual(infer.call_count, 2)
+                self.assertEqual(corrected.json()["hypotheses"][0], {"text": valid, "evidence_ids": [route]})
+                self.assertEqual(len(client.get(path).json()), len(history) + 1)
+
     def test_future_snapshot(self):
         self.run_case("future_snapshot")
 

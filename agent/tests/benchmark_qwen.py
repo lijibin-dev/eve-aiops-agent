@@ -109,10 +109,11 @@ def summarize(rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, default=20)
+    parser.add_argument("--red-runs", type=int, default=1, help="Number of independent cross-VRF controls")
     parser.add_argument("--output", type=Path, required=True, help="New JSONL file, one record per HTTP request")
     parser.add_argument("--queue-metrics", action="store_true", help="Read vLLM queue counters between samples")
     args = parser.parse_args()
-    if args.runs < 1 or model.model_status() != "configured":
+    if min(args.runs, args.red_runs) < 1 or model.model_status() != "configured":
         parser.error("Supply a positive run count and configure the local model")
     with args.output.open("x", encoding="utf-8") as output, tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
         "AIOPS_INCIDENT_DB": tmp + "/events.db", "AIOPS_CONFIG_HISTORY_PATH": tmp + "/history",
@@ -121,7 +122,7 @@ def main():
     }), TestClient(preview_app(), headers={"Authorization": "Bearer lab-replay"}) as client:
         rows = []
         before = read_counters() if args.queue_metrics else None
-        for incident in ["leaf-102"] * args.runs + ["red-leaf-102"]:
+        for incident in ["leaf-102"] * args.runs + ["red-leaf-102"] * args.red_runs:
             row = sample(client, incident)
             if args.queue_metrics:
                 after = read_counters()
@@ -131,7 +132,7 @@ def main():
             output.write(json.dumps(row, ensure_ascii=False) + "\n")
             output.flush()
             print(incident, len(rows), row["http"], row["elapsed_s"], flush=True)
-        blue, red = summarize(rows[:-1]), summarize(rows[-1:])
+        blue, red = summarize(rows[:args.runs]), summarize(rows[args.runs:])
         print(json.dumps({"BLUE": blue, "RED": red}))
         if blue["failed"] or red["failed"] or blue["distinct_initial_requests"] != 1 or blue["p95_s"] > 60:
             sys.exit(1)

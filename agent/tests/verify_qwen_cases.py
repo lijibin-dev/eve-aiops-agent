@@ -29,6 +29,12 @@ def run_case(client, incident, vrf, mapping):
         raise ValueError(f"{incident}: missing model analysis")
     if mapping == "unproven" and not advice["missing_evidence"]:
         raise ValueError(f"{incident}: missing explanation of evidence gap")
+    if report["mapping_context"]["reason"] == "other_vrf_only":
+        routes = {row["id"] for row in report["mapping_context"]["other_routes"]}
+        if (advice.get("hypotheses_source") != "cross_vrf_evidence_rule" or len(advice["hypotheses"]) != 1
+                or "因果关系待查" not in advice["hypotheses"][0]["text"]
+                or not routes.intersection(advice["hypotheses"][0]["evidence_ids"])):
+            raise ValueError(f"{incident}: missing cited cross-VRF assessment")
     return {"incident": incident, "vrf": vrf, "mapping": mapping, "elapsed_seconds": elapsed,
             "evidence_ids": report["evidence_ids"], "advice": advice}
 

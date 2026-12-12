@@ -239,7 +239,7 @@ function showAdvice(result, sources) {
   const body = node("div");
   body.append(notice(result.model_id + " · 任务 " + result.job_id));
   const groups = [
-    ["next_checks", "建议核查顺序"], ["hypotheses", "原因假设"],
+    ["next_checks", "建议核查顺序"], ["hypotheses", result.hypotheses_source === "cross_vrf_evidence_rule" ? "跨 VRF 证据判定" : "原因假设"],
     ["counterevidence", "反证"], ["missing_evidence", "待补证据"],
     ["facts", result.facts_source === "observations" ? "平台观测事实" : "模型引用的事实"],
   ];

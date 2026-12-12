@@ -68,6 +68,37 @@ def observed_facts(report):
     return facts
 
 
+class CrossVrfAdviceError(ValueError):
+    """The response lost the uncertainty implied by the missing VRF mapping."""
+
+
+CROSS_VRF_ASSESSMENT = "缺少目标 VRF 中该邻居到出接口的映射，上联中断与 BGP 邻居中断的因果关系待查。"
+
+
+def cross_vrf_gap(report):
+    return report["mapping"] == "unproven" and report["mapping_context"]["reason"] == "other_vrf_only"
+
+
+def check_cross_vrf_advice(advice, report):
+    # A route observed in another VRF proves neither dependence nor independence.
+    route_refs = {r["id"] for r in report["mapping_context"]["other_routes"]}
+    if (len(advice.hypotheses) != 1 or advice.hypotheses[0].text != CROSS_VRF_ASSESSMENT
+            or not route_refs.intersection(advice.hypotheses[0].evidence_ids)):
+        raise CrossVrfAdviceError("Missing cited cross-VRF uncertainty")
+    statements = [item.text for group in (advice.facts, advice.hypotheses, advice.counterevidence, advice.next_checks)
+                  for item in group] + advice.missing_evidence
+    conclusion = re.compile(r"巧合|偶合|(?:纯属|仅为|只是)时间(?:上)?的?重合|互不相关|相互独立|彼此独立|两者无关|二者无关|"
+                            r"(?:无|没有|不存在)(?:直接|任何)?因果(?:关系|联系)|"
+                            r"(?:排除|排除了)(?:两者|二者|两起事件)(?:之间)?的?因果|"
+                            r"(?:导致|造成|引发|引起)(?:了)?[^，。；]{0,65}(?:BGP|邻居|会话)[^，。；]{0,15}(?:中断|断开|掉线)")
+    for sentence in statements:
+        for clause in re.split(r"[，,。；;！？!?]", sentence):
+            for match in conclusion.finditer(clause):
+                # A question or an explicitly undetermined proposition is admissible.
+                if not re.search(r"(?:无法判断|不能断定|无法确认|无法确定|不能确定|不足以证明|不能证明|无法证明|不能排除|无法排除|不能认定|尚不能确定|是否)[^但却]{0,14}$", clause[:match.start()]):
+                    raise CrossVrfAdviceError("Unsupported cross-VRF causal verdict")
+
+
 def analyze(report):
     if model_status() != "configured":
         return {"status": "not_configured"}
@@ -102,6 +133,15 @@ def analyze(report):
                    "配置采样时间不是变更时间，不推算时间差。使用证据中的设备名、VRF 和端口。")
     else:
         prompt += "另返回非空 facts 数组，元素含 text 和 evidence_ids。"
+    version = "eos-uplink-schema-v1" if structured else "eos-uplink-prompt-v1"
+    if cross_vrf_gap(report):
+        version = version.removesuffix("-v1") + "-vrf-v2"
+        prompt += (
+            " 本事件仅在其他 VRF 中找到匹配路由。时间接近既不能证实也不能排除上联与目标邻居中断的因果关系。"
+            f" hypotheses 只返回一项，text 必须逐字使用平台证据判词「{CROSS_VRF_ASSESSMENT}」，"
+            "evidence_ids 引用其他 VRF 的路由。请自主给出反证、缺口、目标 VRF 的只读核查步骤。"
+            "不要断言两次中断是巧合、相互独立或由同一链路导致。next_checks 提出如何核对目标 VRF 的实际出接口。"
+        )
     headers = {"Content-Type": "application/json"}
     if token := os.getenv("AIOPS_QWEN_API_KEY"):
         headers["Authorization"] = "Bearer " + token
@@ -113,18 +153,31 @@ def analyze(report):
         schema["required"].remove("facts")
         schema["additionalProperties"] = False
         schema["$defs"]["Citation"]["properties"]["evidence_ids"]["items"]["enum"] = list(alias_to_ref)
+        if cross_vrf_gap(report):
+            citation = schema["$defs"]["Citation"]
+            assessment = {**citation, "properties": {**citation["properties"],
+                          "text": {"type": "string", "enum": [CROSS_VRF_ASSESSMENT]}}}
+            schema["properties"]["hypotheses"].update(items=assessment, minItems=1, maxItems=1)
         payload["response_format"] = {"type": "json_schema", "json_schema": {"name": "incident_advice", "schema": schema}}
         payload["max_tokens"] = 1536
     for attempt in range(2):
         try:
-            return request_advice(base, headers, payload, report, structured, facts, alias_to_ref)
-        except (ValueError, KeyError, IndexError, TypeError):
+            advice = request_advice(base, headers, payload, report, structured, facts, alias_to_ref)
+            if cross_vrf_gap(report):
+                advice["hypotheses_source"] = "cross_vrf_evidence_rule"
+            return {**advice, "prompt_version": version}
+        except (ValueError, KeyError, IndexError, TypeError) as error:
             if attempt:
                 raise
-            payload["messages"][0]["content"] += (
-                " 上次结果未通过验证。请重新按结构输出，仅引用给出的编号。"
-                "每条反证和核查建议使用简短完整的句子，明确写出结论的对象。"
-            )
+            if isinstance(error, CrossVrfAdviceError):
+                payload["messages"][0]["content"] += (
+                    " 上一版跨 VRF 判词或其引用未通过校验。请引用异 VRF 路由，说明因果关系待查，并只建议补证。"
+                )
+            else:
+                payload["messages"][0]["content"] += (
+                    " 上次结果未通过验证。请重新按结构输出，仅引用给出的编号。"
+                    "每条反证和核查建议使用简短完整的句子，明确写出结论的对象。"
+                )
 
 
 def complete(base, headers, payload):
@@ -161,5 +214,7 @@ def request_advice(base, headers, payload, report, structured, facts, alias_to_r
             raise ValueError("Invalid advice citation")
     if report["mapping"] == "unproven" and not any(s.strip() for s in advice.missing_evidence):
         raise ValueError("Missing evidence gap")
-    return {"status": "ready", "source": "local_model", "model_id": response.get("model") or model_id,
-            "job_id": str(uuid4()), "prompt_version": "eos-uplink-schema-v1" if structured else "eos-uplink-prompt-v1", "facts_source": "observations" if structured else "local_model", **advice.model_dump()}
+    if cross_vrf_gap(report):
+        check_cross_vrf_advice(advice, report)
+    return {"status": "ready", "source": "local_model", "model_id": response.get("model") or payload["model"],
+            "job_id": str(uuid4()), "facts_source": "observations" if structured else "local_model", **advice.model_dump()}
