@@ -152,12 +152,17 @@ class PipelineTests(unittest.TestCase):
                 spec = constrained["response_format"]["json_schema"]["schema"]
                 citation_ids = spec["$defs"]["Citation"]["properties"]["evidence_ids"]
                 self.assertEqual(citation_ids["items"]["enum"], [f"E{i}" for i in range(1, len(report["evidence_ids"]) + 1)])
+                advice["counterevidence"] = [{**item, "text": "采样仅见描述变化，不支持。"}]
+                invalid = reply()
+                advice["counterevidence"][0]["text"] = "采样仅见描述变化，配置致因缺乏支持。"
+                opener.return_value.open.side_effect = [invalid, reply()]
+                self.assertEqual(model.analyze(report)["counterevidence"][0]["text"], advice["counterevidence"][0]["text"])
                 item["evidence_ids"] = ["E9999"]
-                opener.return_value.open.return_value = reply()
+                opener.return_value.open.side_effect = [reply(), reply()]
                 with self.assertRaises(KeyError):
                     model.analyze(report)
             item["evidence_ids"] = ["unrelated"]
-            opener.return_value.open.return_value = reply()
+            opener.return_value.open.side_effect = [reply(), reply()]
             with self.assertRaises(ValueError):
                 model.analyze(report)
 

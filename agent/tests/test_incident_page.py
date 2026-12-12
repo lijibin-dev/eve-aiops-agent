@@ -54,6 +54,18 @@ class IncidentPageTests(unittest.TestCase):
                 self.assertIsNone(detail["remote_port"])
                 self.assertEqual(detail["corroborating_logs"], [])
 
+    def test_analysis_requires_current_evidence_when_requested(self):
+        url = "/api/incidents/leaf-102"
+        detail = self.client.get(url, headers=self.headers).json()
+        with patch("aiops_agent.incidents.model.analyze", return_value={"status": "not_configured"}) as run:
+            res = self.client.post(url + "/analyses?evidence_revision=old", headers=self.headers)
+            self.assertEqual(res.status_code, 409)
+            run.assert_not_called()
+            res = self.client.post(url + "/analyses", headers=self.headers,
+                                   params={"evidence_revision": detail["evidence_revision"]})
+            self.assertEqual(res.status_code, 200)
+            run.assert_called_once()
+
     def test_monitor_links_follow_feature_switch(self):
         for enabled in (False, True):
             app = FastAPI()

@@ -1,6 +1,7 @@
 """Optional local Chat Completions adapter. All settings are server-side."""
 import json
 import os
+import re
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
@@ -96,7 +97,7 @@ def analyze(report):
               "counterevidence、next_checks 都是含 text、evidence_ids 的对象数组，missing_evidence 是字符串数组。"
               "仅引用输入的证据编号。mapping=unproven 时必须写明缺证，不能宣称该邻居经过该端口。")
     if structured:
-        prompt += ("事实与时间线已由平台展示，只给推测、反证、缺口和核查顺序，每个数组一至两项，"
+        prompt += ("反证每项只给一个判断，以句号结束。先写待检验的解释，再写反证或证据局限。事实与时间线已由平台展示，只给推测、反证、缺口和核查顺序，每个数组一至两项，"
                    "每项一句话。光模块、线缆等具体原因仅可作为待核查假设。"
                    "配置采样时间不是变更时间，不推算时间差。使用证据中的设备名、VRF 和端口。")
     else:
@@ -114,6 +115,19 @@ def analyze(report):
         schema["$defs"]["Citation"]["properties"]["evidence_ids"]["items"]["enum"] = list(alias_to_ref)
         payload["response_format"] = {"type": "json_schema", "json_schema": {"name": "incident_advice", "schema": schema}}
         payload["max_tokens"] = 1536
+    for attempt in range(2):
+        try:
+            return request_advice(base, headers, payload, report, structured, facts, alias_to_ref)
+        except (ValueError, KeyError, IndexError, TypeError):
+            if attempt:
+                raise
+            payload["messages"][0]["content"] += (
+                " 上次结果未通过验证。请重新按结构输出，仅引用给出的编号。"
+                "每条反证和核查建议使用简短完整的句子，明确写出结论的对象。"
+            )
+
+
+def request_advice(base, headers, payload, report, structured, facts, alias_to_ref):
     req = Request(base + "/chat/completions", data=json.dumps(payload).encode(), headers=headers)
     with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=60) as res:
         body = res.read(131073)
@@ -130,6 +144,13 @@ def analyze(report):
                 item["evidence_ids"] = [alias_to_ref[ref] for ref in item["evidence_ids"]]
         result["facts"] = facts
     advice = Advice.model_validate(result)
+    # Reject dangling predicates seen in real Chinese responses, even when
+    # constrained decoding has produced syntactically valid JSON.
+    for item in advice.counterevidence:
+        if structured and not item.text.rstrip().endswith(("。", ".", "！", "!", "？", "?")):
+            raise ValueError("Unfinished counterevidence sentence")
+        if re.search(r"(?:，|；|^)(?:因此|故|这)?(?:并不|不|不足以|无法)(?:支持|证明|说明|确认)[。！.!\s]*$", item.text):
+            raise ValueError("Incomplete counterevidence")
     refs = set(report["evidence_ids"])
     for item in advice.facts + advice.hypotheses + advice.counterevidence + advice.next_checks:
         if not set(item.evidence_ids) <= refs or not item.text.strip():

@@ -1,13 +1,38 @@
 // Optional browser smoke test against tests/preview_incidents.py on loopback.
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
+const withQwen = process.argv.includes("--with-qwen");
+async function checkAdvice(page, vrf) {
+  const button = page.getByRole("button", { name: "生成排查建议" });
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => r.url().includes("/analyses?") && r.request().method() === "POST", { timeout: 140_000 }),
+    button.click(),
+  ]);
+  assert.equal(response.status(), 200);
+  const advice = await response.json();
+  assert.equal(advice.status, "ready");
+  const panel = page.locator("section").filter({ has: page.getByRole("heading", { name: "Qwen 排查建议" }) });
+  await panel.getByRole("heading", { name: "建议核查顺序" }).waitFor();
+  const refs = panel.locator(".references button");
+  assert.ok(await refs.count() > 0);
+  for (const id of new Set(["facts", "next_checks", "counterevidence", "hypotheses"].flatMap(
+    (key) => advice[key].flatMap((item) => item.evidence_ids)
+  ))) {
+    const cited = panel.getByTitle(id, { exact: true }).first();
+    await cited.click();
+    assert.ok(await page.evaluate(() => document.activeElement?.closest("details")?.open));
+    assert.ok((await page.locator("details:focus-within").innerText()).includes(id));
+  }
+  if (vrf === "RED") assert.ok(advice.missing_evidence.length > 0);
+  console.log(vrf, advice.model_id, advice.job_id, advice.counterevidence.map((v) => v.text));
+}
 async function check() {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || undefined });
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.goto("http://127.0.0.1:8766/incidents#leaf-102");
+    await page.goto("http://127.0.0.1:" + (process.env.PREVIEW_PORT || "8766") + "/incidents#leaf-102");
     await page.getByLabel("lab 访问令牌").fill("lab-replay");
     await page.getByRole("button", { name: "进入工作台" }).click();
     await page.getByText("端口映射已确认", { exact: true }).waitFor();
@@ -17,11 +42,22 @@ async function check() {
     assert.equal(await timeline.locator("summary").count(), 5);
     assert.match(await page.locator(".endpoints").innerText(), /Ethernet5/);
     assert.match(await page.locator(".diff pre").innerText(), /\+  description uplink to lab-spine-a/);
+    if (withQwen) {
+      const analyses = "**/api/incidents/*/analyses?**";
+      await page.route(analyses, (route) => route.fulfill({ status: 502, body: "{}" }), { times: 1 });
+      await page.getByRole("button", { name: "生成排查建议" }).click();
+      await page.getByText("模型未返回有效建议", { exact: false }).waitFor();
+      assert.equal(await timeline.locator("summary").count(), 5);
+      await checkAdvice(page, "BLUE");
+    } else {
+      await page.getByText("本地模型未配置", { exact: false }).waitFor();
+    }
     await page.locator('a[href="#red-leaf-102"]').click();
     await page.getByText("其他 VRF 的直连路由", { exact: false }).waitFor();
     assert.equal(await timeline.locator("summary").count(), 4);
     assert.equal(await page.locator(".endpoints").count(), 0);
     assert.ok(!(await page.locator("#detail").innerText()).includes("Ethernet5"));
+    if (withQwen) await checkAdvice(page, "RED");
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.getByRole("button", { name: "锁定" }).click();

@@ -66,8 +66,9 @@ function lock(message = "") {
   $("authError").textContent = message;
   $("token").focus();
 }
-async function get(path) {
+async function request(path, method = "GET") {
   const response = await fetch(path, {
+    method,
     cache: "no-store",
     headers: token ? { Authorization: "Bearer " + token } : {},
   });
@@ -89,7 +90,7 @@ function showList(rows, selected) {
   });
   $("list").replaceChildren(...entries);
 }
-function timeline(d) {
+function timeline(d, sources) {
   const el = panel("日志时间线");
   const order = {
     interface_first: "接口中断先于 BGP 中断",
@@ -115,6 +116,7 @@ function timeline(d) {
       node("p", "接收时间　" + timeText(row.received) + " UTC"),
       node("p", "日志 ID　" + row.id, "mono"),
     );
+    addSource(sources, row.id, details, timeText(row.stamp, true) + " " + kinds[row.kind]);
     el.append(details);
   }
   return el;
@@ -124,7 +126,7 @@ function endpoint(name, port) {
   el.append(node("strong", name), node("code", port));
   return el;
 }
-function topology(d) {
+function topology(d, sources) {
   const el = panel("故障时刻的拓扑"),
     ctx = d.mapping_context,
     m = d.topology;
@@ -154,6 +156,8 @@ function topology(d) {
       detail.append(
         node("p", ev.source + " · " + ev.observed_by + " · " + timeText(ev.observed_at) + " UTC"),
       );
+    addSource(sources, route.id, detail, route.vrf + " 直连路由");
+    addSource(sources, link.id, detail, "LLDP 端口对");
     el.append(detail);
   } else {
     const why = {
@@ -170,12 +174,13 @@ function topology(d) {
         node("p", r.interface + " · " + timeText(r.observed_at) + " UTC"),
         node("p", "路由 ID　" + r.id),
       );
+      addSource(sources, r.id, detail, r.vrf + " 直连路由");
       el.append(detail);
     }
   }
   return el;
 }
-function config(d) {
+function config(d, sources) {
   const c = d.config,
     el = panel("配置差异");
   el.append(
@@ -197,6 +202,7 @@ function config(d) {
       node("p", "内容指纹　" + v.fingerprint),
       node("p", "来源　" + obs.source),
     );
+    addSource(sources, v.fingerprint, box, i ? "事后配置" : "事前配置");
     versions.append(box);
   }
   el.append(versions);
@@ -226,6 +232,91 @@ function config(d) {
   }
   return el;
 }
+function addSource(sources, id, detail, label) {
+  if (!sources.has(id)) sources.set(id, []);
+  sources.get(id).push({ detail, label });
+}
+
+function showAdvice(result, sources) {
+  const body = node("div");
+  body.append(notice(result.model_id + " · 任务 " + result.job_id));
+  const groups = [
+    ["next_checks", "建议核查顺序"], ["hypotheses", "原因假设"],
+    ["counterevidence", "反证"], ["missing_evidence", "待补证据"],
+    ["facts", result.facts_source === "observations" ? "平台观测事实" : "模型引用的事实"],
+  ];
+  for (const [field, heading] of groups) {
+    if (!result[field].length) continue;
+    body.append(node("h3", heading));
+    const list = node(field === "next_checks" ? "ol" : "ul");
+    for (const item of result[field]) {
+      const row = node("li", typeof item === "string" ? item : item.text);
+      if (item.evidence_ids) {
+        const refs = node("div", undefined, "references");
+        for (const id of item.evidence_ids) {
+          for (const { detail, label } of sources.get(id) || []) {
+            const button = node("button", label);
+            button.title = id;
+            button.addEventListener("click", () => {
+              detail.open = true;
+              detail.querySelector("summary").focus();
+              detail.scrollIntoView({ block: "center" });
+            });
+            refs.append(button);
+          }
+        }
+        row.append(refs);
+      }
+      list.append(row);
+    }
+    body.append(list);
+  }
+  return body;
+}
+
+function analysisPanel(d, sources) {
+  const el = panel("Qwen 排查建议");
+  if (d.model_status !== "configured") {
+    el.append(notice("本地模型未配置，可继续复核上方证据。"));
+    return el;
+  }
+  const run = node("button", "生成排查建议", "accent"),
+    status = notice(""),
+    result = node("div");
+  status.setAttribute("role", "status");
+  const view = requestNumber;
+  run.addEventListener("click", async () => {
+    if (run.disabled) return;
+    run.disabled = true;
+    status.textContent = "正在等待本地模型…";
+    try {
+      const url = "/api/incidents/" + encodeURIComponent(d.id) + "/analyses?evidence_revision=" + encodeURIComponent(d.evidence_revision);
+      const advice = await request(url, "POST");
+      if (view !== requestNumber) return;
+      if (advice.status !== "ready") {
+        status.textContent = advice.status === "evidence_too_large" ? "证据超出模型输入预算，可手工复核。" : "本地模型未配置，可手工复核。";
+        return;
+      }
+      result.replaceChildren(showAdvice(advice, sources));
+      status.textContent = "";
+      run.hidden = true;
+    } catch (error) {
+      if (view !== requestNumber) return;
+      if (error.status === 401) return lock("令牌无效，请重新输入。");
+      if (error.status === 409) {
+        status.textContent = "本事件的证据已更新。请刷新证据后再生成建议。";
+        run.hidden = true;
+      } else {
+        status.textContent = error.status === 429 ? "模型正在处理其他任务，请稍后重试。" : "模型未返回有效建议，可重试或继续复核上方证据。";
+      }
+    } finally {
+      run.disabled = false;
+    }
+  });
+  el.append(run, status, result);
+  return el;
+}
+
 function render(d) {
   const summary = panel(d.device_name + " · BGP 邻居中断");
   const supported = d.mapping === "supported";
@@ -245,8 +336,9 @@ function render(d) {
     ),
   );
   const grid = node("div", undefined, "grid");
-  grid.append(timeline(d), topology(d));
-  $("detail").replaceChildren(summary, grid, config(d));
+  const sources = new Map();
+  grid.append(timeline(d, sources), topology(d, sources));
+  $("detail").replaceChildren(summary, grid, config(d, sources), analysisPanel(d, sources));
 }
 async function load() {
   const n = ++requestNumber;
@@ -255,7 +347,7 @@ async function load() {
     target = decodeURIComponent(location.hash.slice(1));
     $("status").textContent = "";
     $("detail").replaceChildren(notice("正在读取证据…"));
-    const rows = await get("/api/incidents");
+    const rows = await request("/api/incidents");
     if (n !== requestNumber) return;
     $("access").hidden = true;
     $("workspace").hidden = false;
@@ -269,7 +361,7 @@ async function load() {
       $("detail").replaceChildren(notice("当前没有可复核的 BGP 中断事件。"));
       return;
     }
-    const data = await get("/api/incidents/" + encodeURIComponent(target));
+    const data = await request("/api/incidents/" + encodeURIComponent(target));
     if (n === requestNumber) render(data);
   } catch (e) {
     if (n !== requestNumber) return;

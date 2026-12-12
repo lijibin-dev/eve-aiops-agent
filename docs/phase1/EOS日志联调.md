@@ -39,9 +39,17 @@ PYTHONPATH=. python tests/preview_incidents.py
 
 在本机打开 `http://127.0.0.1:8766/incidents#leaf-102`（BLUE 正例）或 `http://127.0.0.1:8766/incidents#red-leaf-102`（RED 反例），预览令牌为 `lab-replay`。预览使用临时数据库和生产查询/渲染代码，两例共用接口、配置和拓扑输入；反例仅更换 BGP 观测的 VRF。它只监听本机回环地址，退出后清理临时数据。若本机已有 Playwright 和 Chromium，预览运行期间可从仓库根目录执行 `node agent/tests/check_incident_page.cjs`，自动核对两个案例的时间线、端口、配置差异及窄屏显示。可通过 `CHROME_BIN` 指定已有 Chrome 路径。
 
+### 在页面生成和核对建议
+
+在已设置模型参数的事件详情页点击“生成排查建议”。先看“建议核查顺序”，点击建议下方的日志时间、路由、端口对或配置观察按钮，可直接展开该条证据。BLUE 正例应同时核对两端端口和故障窗口，RED 反例应核对所引路由的 VRF。模型返回的假设需由网管结合原始观察判断。
+
+生成时页面会携带当前证据版本。若新采样已改变该事件，页面提示刷新，再用新证据生成建议。锁定、刷新或切换事件会清除当前显示的建议。模型未配置、繁忙或返回无效结果时，时间线、拓扑和配置仍可查看。
+
+合成预览默认关闭模型。要从浏览器验收真实推理，先在预览进程环境中导出下述模型参数，然后在 `agent/` 运行 `PYTHONPATH=. python tests/preview_incidents.py --with-qwen`。在另一个终端从仓库根目录执行 `node agent/tests/check_incident_page.cjs --with-qwen`，脚本会实际调用两次分析，逐一点击返回的证据引用，并模拟一次模型服务失败。自定义预览端口时给浏览器脚本设置相同的 `PREVIEW_PORT`。
+
 ## 本地 Qwen 设置
 
-默认无需模型即可查询全部确定性结果，详情返回 `model_status=not_configured`。获得现场参数后，在 Agent 环境中设置 `AIOPS_QWEN_BASE_URL`（如内网服务的 /v1 基础地址）、`AIOPS_QWEN_MODEL`、可选 `AIOPS_QWEN_API_KEY`，重建 Agent 容器使环境生效。当前适配 Chat Completions 协议，服务端直连，禁用代理、重定向和云回退。该实验入口同步请求，最多一个并发，60 秒网络超时；失败可重试。请求 `POST /api/incidents/{id}/analyses` 获取建议。响应字段和引用校验后发布给调用方，暂不持久化模型分析历史。真实推理验收需记录正例和跨 VRF 反例的模型标识、耗时、证据及网工判定。
+默认无需模型即可查询全部确定性结果，详情返回 `model_status=not_configured`。获得现场参数后，在 Agent 环境中设置 `AIOPS_QWEN_BASE_URL`（如内网服务的 /v1 基础地址）、`AIOPS_QWEN_MODEL`、可选 `AIOPS_QWEN_API_KEY`，重建 Agent 容器使环境生效。当前适配 Chat Completions 协议，服务端直连，禁用代理、重定向和云回退。该实验入口同步请求，最多一个并发，每次请求的网络超时为 60 秒。结构、引用或反证完整性校验失败时自动重试一次；两次无效则返回 502。网络超时后可从页面手动重试。请求 `POST /api/incidents/{id}/analyses` 获取建议。响应字段和引用校验后发布给调用方，暂不持久化模型分析历史。真实推理验收需记录正例和跨 VRF 反例的模型标识、耗时、证据及网工判定。
 
 支持 JSON Schema 的 vLLM 实例可设置 `AIOPS_QWEN_OUTPUT_MODE=json_schema`。此模式下，平台从日志、故障时刻的路由、LLDP 和配置采样生成带证据 ID 的事实。Qwen 负责提出假设、反证、缺口和下一步核查建议。接口会校验每条引用是否属于本事件。网管仍需判断被引证据是否支持具体表述。其他 Chat Completions 服务可沿用默认值 `prompt`。
 
@@ -53,6 +61,17 @@ PYTHONPATH=. python tests/verify_qwen_cases.py > qwen-review.json
 ```
 
 正例应能定位两端端口、提出可执行的只读检查，并保留物理根因的不确定性。反例应指出 BLUE 路由不能证明 RED 邻居经过该端口，并提示核对 RED 的出接口。两次配置采样只支持描述其间可观察到的差异。脚本退出成功仅表示接口和基本结构检查通过，仍需逐条阅读建议。
+
+### 工作台双案例实测记录
+
+2026-12-11，用合成 EOS 回放和真实模型 `local-chat` 从 Chromium 点击生成建议。以下任务 ID 标识该次响应。两个案例的全部引用均从页面打开，并核对了展开记录中的证据 ID。
+
+| 事件 | 任务 ID | 网页实测结果 |
+| --- | --- | --- |
+| BLUE，`leaf-102` | `7d491a4d-6187-4977-b2eb-17fb43effe3d` | 可打开两端接口日志、LLDP、路由和配置。反证完整地说明仅观察到接口描述差异，采样间是否出现影响链路或 BGP 的变更仍待查。 |
+| RED，`red-leaf-102` | `c2e636de-bceb-456c-8293-f8628cd8789d` | 模型指出 192.0.2.0/31 属于 BLUE，无法证明 RED 邻居经过 Ethernet1。引用可打开 BLUE 的直连路由。 |
+
+另在模型关闭和模拟 HTTP 502 时验证了手工复核路径。此次测试覆盖浏览器、事件分析 API 和推理服务，用例不包含现场设备输入或网工签收。
 
 ## 可复现验证
 

@@ -1,4 +1,6 @@
 import difflib
+import hashlib
+import json
 import os
 import secrets
 from threading import BoundedSemaphore
@@ -58,7 +60,8 @@ def router(current_devices):
             if not anchor or anchor["device"] not in ids:
                 raise HTTPException(404, "Incident not found")
             report = build(db, dict(anchor), ids)
-        return {**report, "model_status": model.model_status()}
+        revision = hashlib.sha256(json.dumps(report, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return {**report, "model_status": model.model_status(), "evidence_revision": revision}
 
     @api.get("/api/incidents/{incident_id}")
     def detail(incident_id: str):
@@ -69,8 +72,10 @@ def router(current_devices):
         return report
 
     @api.post("/api/incidents/{incident_id}/analyses")
-    def analysis(incident_id: str):
+    def analysis(incident_id: str, evidence_revision: str | None = None):
         report = report_for(incident_id)
+        if evidence_revision is not None and evidence_revision != report["evidence_revision"]:
+            raise HTTPException(409, "Incident evidence has changed")
         if not slot.acquire(blocking=False):
             raise HTTPException(429, "Local model busy")
         try:

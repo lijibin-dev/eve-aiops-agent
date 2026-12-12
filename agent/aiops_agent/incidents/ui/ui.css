@@ -333,3 +333,15 @@ main {
     gap: 4px;
   }
 }
+
+.references {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 5px 0 10px;
+}
+.references button {
+  padding: 2px 8px;
+  color: var(--mint);
+  font-size: 13px;
+}
