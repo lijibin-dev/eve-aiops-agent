@@ -43,6 +43,17 @@ PYTHONPATH=. python tests/preview_incidents.py
 
 默认无需模型即可查询全部确定性结果，详情返回 `model_status=not_configured`。获得现场参数后，在 Agent 环境中设置 `AIOPS_QWEN_BASE_URL`（如内网服务的 /v1 基础地址）、`AIOPS_QWEN_MODEL`、可选 `AIOPS_QWEN_API_KEY`，重建 Agent 容器使环境生效。当前适配 Chat Completions 协议，服务端直连，禁用代理、重定向和云回退。该实验入口同步请求，最多一个并发，60 秒网络超时；失败可重试。请求 `POST /api/incidents/{id}/analyses` 获取建议。响应字段和引用校验后发布给调用方，暂不持久化模型分析历史。真实推理验收需记录正例和跨 VRF 反例的模型标识、耗时、证据及网工判定。
 
+支持 JSON Schema 的 vLLM 实例可设置 `AIOPS_QWEN_OUTPUT_MODE=json_schema`。此模式下，平台从日志、故障时刻的路由、LLDP 和配置采样生成带证据 ID 的事实。Qwen 负责提出假设、反证、缺口和下一步核查建议。接口会校验每条引用是否属于本事件。网管仍需判断被引证据是否支持具体表述。其他 Chat Completions 服务可沿用默认值 `prompt`。
+
+从可以访问模型的主机导出上述环境变量后，执行以下命令。脚本使用临时库，通过生产事件分析 API 分别提交 BLUE 正例和 RED 跨 VRF 反例，输出含模型 ID、耗时、建议原文及证据引用的 JSON，供网管复核。
+
+```sh
+cd agent
+PYTHONPATH=. python tests/verify_qwen_cases.py > qwen-review.json
+```
+
+正例应能定位两端端口、提出可执行的只读检查，并保留物理根因的不确定性。反例应指出 BLUE 路由不能证明 RED 邻居经过该端口，并提示核对 RED 的出接口。两次配置采样只支持描述其间可观察到的差异。脚本退出成功仅表示接口和基本结构检查通过，仍需逐条阅读建议。
+
 ## 可复现验证
 
 从 `agent/` 目录，在安装仓库运行及测试依赖的 Python 3.12 环境执行：

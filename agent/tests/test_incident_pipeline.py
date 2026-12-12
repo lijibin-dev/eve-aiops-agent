@@ -134,12 +134,28 @@ class PipelineTests(unittest.TestCase):
             return BytesIO(json.dumps({"model": "stub", "choices": [{"message": {
                 "content": json.dumps(advice)}}]}).encode())
         with patch.dict(os.environ, {"AIOPS_QWEN_BASE_URL": "http://localhost:9999/v1",
-                                     "AIOPS_QWEN_MODEL": "stub"}), patch.object(model, "build_opener") as opener:
+                                     "AIOPS_QWEN_MODEL": "stub", "AIOPS_QWEN_OUTPUT_MODE": "prompt"}), patch.object(model, "build_opener") as opener:
             opener.return_value.open.return_value = reply()
             self.assertEqual(model.analyze(report)["model_id"], "stub")
             request = opener.return_value.open.call_args.args[0]
             self.assertEqual(request.full_url, "http://localhost:9999/v1/chat/completions")
             self.assertEqual(json.loads(request.data)["model"], "stub")
+            self.assertNotIn("response_format", json.loads(request.data))
+            with patch.dict(os.environ, {"AIOPS_QWEN_OUTPUT_MODE": "json_schema"}):
+                item["evidence_ids"] = ["E1"]
+                opener.return_value.open.return_value = reply()
+                advice_result = model.analyze(report)
+                self.assertEqual(advice_result["facts_source"], "observations")
+                self.assertEqual(advice_result["next_checks"][0]["evidence_ids"], [report["evidence_ids"][0]])
+                self.assertTrue(any("lab-leaf-a" in f["text"] and "Ethernet1" in f["text"] for f in advice_result["facts"]))
+                constrained = json.loads(opener.return_value.open.call_args.args[0].data)
+                spec = constrained["response_format"]["json_schema"]["schema"]
+                citation_ids = spec["$defs"]["Citation"]["properties"]["evidence_ids"]
+                self.assertEqual(citation_ids["items"]["enum"], [f"E{i}" for i in range(1, len(report["evidence_ids"]) + 1)])
+                item["evidence_ids"] = ["E9999"]
+                opener.return_value.open.return_value = reply()
+                with self.assertRaises(KeyError):
+                    model.analyze(report)
             item["evidence_ids"] = ["unrelated"]
             opener.return_value.open.return_value = reply()
             with self.assertRaises(ValueError):

@@ -1,0 +1,51 @@
+"""Replay two synthetic incidents against the configured local model and emit a JSON record."""
+import json
+import os
+import tempfile
+from pathlib import Path
+from time import monotonic
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from aiops_agent.incidents.model import model_status
+from preview_incidents import preview_app
+
+
+def run_case(client, incident, vrf, mapping):
+    url = f"/api/incidents/{incident}"
+    detail = client.get(url)
+    detail.raise_for_status()
+    report = detail.json()
+    if (report["vrf"], report["mapping"]) != (vrf, mapping):
+        raise ValueError(f"{incident}: unexpected fixture association")
+
+    start = monotonic()
+    result = client.post(url + "/analyses")
+    elapsed = round(monotonic() - start, 2)
+    result.raise_for_status()
+    advice = result.json()
+    if advice["status"] != "ready" or advice["source"] != "local_model":
+        raise ValueError(f"{incident}: missing model analysis")
+    if mapping == "unproven" and not advice["missing_evidence"]:
+        raise ValueError(f"{incident}: missing explanation of evidence gap")
+    return {"incident": incident, "vrf": vrf, "mapping": mapping, "elapsed_seconds": elapsed,
+            "evidence_ids": report["evidence_ids"], "advice": advice}
+
+
+def main():
+    if model_status() != "configured":
+        raise SystemExit("Set AIOPS_QWEN_BASE_URL and AIOPS_QWEN_MODEL before running.")
+    with tempfile.TemporaryDirectory(prefix="eve-qwen-review-") as tmp, patch.dict(os.environ, {
+        "AIOPS_INCIDENT_DB": str(Path(tmp) / "events.db"),
+        "AIOPS_CONFIG_HISTORY_PATH": str(Path(tmp) / "history"),
+        "AIOPS_INCIDENT_TOKEN": "lab-replay", "AIOPS_CLOCK_ERROR_MS": "100",
+    }):
+        with TestClient(preview_app(), headers={"Authorization": "Bearer lab-replay"}) as client:
+            rows = [run_case(client, "leaf-102", "BLUE", "supported"),
+                    run_case(client, "red-leaf-102", "RED", "unproven")]
+    print(json.dumps(rows, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
