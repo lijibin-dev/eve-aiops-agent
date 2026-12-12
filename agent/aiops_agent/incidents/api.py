@@ -1,3 +1,4 @@
+import difflib
 import os
 import secrets
 from threading import BoundedSemaphore
@@ -8,6 +9,12 @@ from ..lifecycle import can_collect
 from . import model
 from .detail import build
 from .store import database
+
+
+def display_lines(block):
+    # Config history provides ordered CLI commands or ordered XML values.
+    return [("  " * len(row.get("path", [])) + row["command"]) if isinstance(row, dict) else str(row)
+            for row in block or []]
 
 
 def authorize(authorization: str = Header(default="")):
@@ -35,17 +42,16 @@ def router(current_devices):
 
     @api.get("/api/incidents")
     def incidents(limit: int = Query(default=100, ge=1, le=500)):
-        ids = visible()
-        if not ids:
+        names = {d.id: d.name for d in current_devices() if d.site == "lab" and d.id and can_collect(d)}
+        if not names:
             return []
-        marks = ",".join("?" for _ in ids)
+        marks = ",".join("?" for _ in names)
         with database() as db:
-            return [dict(r) for r in db.execute(
+            return [{**dict(r), "device_name": names[r["device"]]} for r in db.execute(
                 f"SELECT * FROM events WHERE kind='bgp_down' AND device IN ({marks}) ORDER BY stamp DESC,id LIMIT ?",
-                (*ids, limit))]
+                (*names, limit))]
 
-    @api.get("/api/incidents/{incident_id}")
-    def detail(incident_id: str):
+    def report_for(incident_id):
         ids = visible()
         with database() as db:
             anchor = db.execute("SELECT * FROM events WHERE id=? AND kind='bgp_down'", (incident_id,)).fetchone()
@@ -54,9 +60,17 @@ def router(current_devices):
             report = build(db, dict(anchor), ids)
         return {**report, "model_status": model.model_status()}
 
+    @api.get("/api/incidents/{incident_id}")
+    def detail(incident_id: str):
+        report = report_for(incident_id)
+        for change in report["config"].get("changes", []):
+            change["public_diff"] = list(difflib.unified_diff(
+                display_lines(change["before"]), display_lines(change["after"]), n=2, lineterm=""))[2:]
+        return report
+
     @api.post("/api/incidents/{incident_id}/analyses")
     def analysis(incident_id: str):
-        report = detail(incident_id)
+        report = report_for(incident_id)
         if not slot.acquire(blocking=False):
             raise HTTPException(429, "Local model busy")
         try:

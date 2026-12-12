@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>事件复核 · Network Pulse</title>
+    <link rel="stylesheet" href="/incidents/ui.css" />
+    <script defer src="/incidents/ui.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <a class="brand" href="/monitor">Network Pulse</a><span class="crumb">/　事件复核</span
+        ><button id="lock" hidden>锁定</button>
+      </div>
+    </header>
+    <main>
+      <form id="access" hidden>
+        <h1>访问 lab 事件</h1>
+        <label for="token">lab 访问令牌</label>
+        <div class="fields">
+          <input id="token" type="password" required autocomplete="off" /><button class="accent">
+            进入工作台
+          </button>
+        </div>
+        <p id="authError" role="alert"></p>
+      </form>
+      <div id="workspace" hidden>
+        <div class="heading">
+          <div>
+            <p class="scope">LAB　/　EOS</p>
+            <h1>事件复核</h1>
+          </div>
+          <button id="refresh">刷新证据</button>
+        </div>
+        <div class="layout">
+          <aside class="panel">
+            <div class="section-head">
+              <h2>近期 BGP 中断</h2>
+              <span id="count" class="count"></span>
+            </div>
+            <nav id="list" aria-label="选择事件"></nav>
+          </aside>
+          <div id="detail" aria-live="polite"><p>正在读取事件…</p></div>
+        </div>
+      </div>
+      <p id="status" role="status"></p>
+    </main>
+  </body>
+</html>

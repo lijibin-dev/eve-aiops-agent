@@ -24,6 +24,7 @@ from .config_management import tracked_backup, get_schedule, apply_daily_schedul
 from . import config_watch
 from .incidents import store as incident_store
 from .incidents.api import router as incident_router
+from .incidents.view import pages as incident_pages
 from .inventory import load_inventory, inventory_status
 from .inventory_runtime import InventoryRuntime, interval_seconds as inventory_refresh_interval
 from .lifecycle import can_collect, policy as lifecycle_policy, prometheus_inventory
@@ -65,6 +66,7 @@ app.include_router(discovery_router(settings,collector))
 incidents_enabled = os.getenv("AIOPS_INCIDENTS_ENABLED", "").lower() == "true"
 incident_archiver = None
 if incidents_enabled:
+    app.include_router(incident_pages())
     app.include_router(incident_router(lambda: collector.snapshot()[0]))
 
 
@@ -265,7 +267,7 @@ def health_score(site: str = "all") -> dict:
                           ttl=int(os.getenv("AIOPS_TOPOLOGY_TTL_SECONDS", "600")))
 
 
-app.include_router(monitoring_router(collector, health_score, inventory_runtime.snapshot))
+app.include_router(monitoring_router(collector, health_score, inventory_runtime.snapshot, incidents_enabled))
 
 
 @app.get("/health", response_class=HTMLResponse)

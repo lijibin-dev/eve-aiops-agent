@@ -319,14 +319,15 @@ def apply_live_drift(result, live):
                                          reason=row['reason'] or 'stale_or_missing'))
 
 
-def router(collector, health_provider, inventory_provider=None):
+def router(collector, health_provider, inventory_provider=None, incidents_enabled=False):
     routes = APIRouter(tags=['Monitoring workspace'])
     reader = EvidenceReader()
 
     @routes.get('/monitor',response_class=HTMLResponse)
     def page():
         from .monitoring_view import MONITOR_PAGE
-        return MONITOR_PAGE
+        link = '<a href="/incidents"><i>≡</i><span>事件复核 / Incidents</span></a>'
+        return MONITOR_PAGE.replace("<!--incident-link-->", link if incidents_enabled else "")
 
     def select(site, device, include_inactive):
         all_records = inventory_records(collector)

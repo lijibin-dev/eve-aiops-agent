@@ -54,6 +54,29 @@ def physical_mapping(snapshot, event, port, at, visible):
             "remote_port": link["remote_interface"] if forward else link["local_interface"]}
 
 
+def mapping_context(snapshot, event, down, at, mapping):
+    """Explain an unproven association without turning another VRF's route into proof."""
+    context = {"revision_at": snapshot["observed_at"] if snapshot else None,
+               "reason": "supported" if mapping else "incomplete", "other_routes": []}
+    if mapping or not snapshot or not down:
+        if not snapshot:
+            context["reason"] = "no_snapshot"
+        elif not down:
+            context["reason"] = "no_unique_interface"
+        return context
+    peer = ip_address(event["peer"])
+    routes = [r for r in snapshot["routes"] if r["device_id"] == event["device"]
+              and r.get("selected") and fresh(r, at) and peer in ip_network(r["prefix"])]
+    if not any(r["vrf"] == event["vrf"] for r in routes):
+        iid = stable_id("interface", event["device"], down["port"])
+        for route in routes:
+            if route["interface_id"] == iid and route["protocol"].lower() == "connected":
+                context["other_routes"].append({k: route[k] for k in ("id", "vrf", "prefix", "interface", "observed_at")})
+        if context["other_routes"]:
+            context["reason"] = "other_vrf_only"
+    return context
+
+
 def config_at(incident_db, device, first, last):
     # Choose actual observations, including same-version successes. Bound the
     # interval so an old backup cannot silently represent the fault window.
@@ -126,6 +149,9 @@ def build(db, anchor, visible):
     primary = sorted((r for r in (down, anchor, port_up, bgp_up) if r), key=lambda r: (r["stamp"], r["id"]))
     first, last = primary[0]["stamp"], primary[-1]["stamp"]
     cfg = config_at(db, device, first, last)
+    snapshot = revision(db, first)
+    context = mapping_context(snapshot, anchor, down, first, mapping)
+    names = {d["id"]: d["name"] for d in snapshot["devices"]} if snapshot else {}
     order = "uncertain"
     if down:
         delta = at - down["stamp"]
@@ -140,6 +166,7 @@ def build(db, anchor, visible):
             "SELECT * FROM events WHERE device=? AND port=? AND stamp BETWEEN ? AND ? ORDER BY stamp,id",
             (mapping["remote_device_id"], mapping["remote_port"], first - 5, last + 5))]
     evidence = [r["id"] for r in primary + witnesses] + refs
+    evidence.extend(r["id"] for r in context["other_routes"])
     if "before" in cfg:
         evidence.extend([cfg["before"]["fingerprint"], cfg["after"]["fingerprint"]])
     return {"id": anchor["id"], "device_id": device, "neighbor": anchor["peer"], "vrf": anchor["vrf"],
@@ -148,4 +175,5 @@ def build(db, anchor, visible):
             "order": order, "recovery": ("recovered" if port_up else "awaiting_interface") if bgp_up else "awaiting_bgp",
             "primary_timeline": [[r["id"], r["kind"], iso(r["stamp"])] for r in primary],
             "observations": primary, "corroborating_logs": witnesses, "topology": mapping,
+            "mapping_context": context, "device_name": names.get(device, device),
             "config_review": cfg["review"], "config": cfg, "evidence_ids": list(dict.fromkeys(evidence))}
