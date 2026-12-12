@@ -66,12 +66,10 @@ function lock(message = "") {
   $("authError").textContent = message;
   $("token").focus();
 }
-async function request(path, method = "GET") {
-  const response = await fetch(path, {
-    method,
-    cache: "no-store",
-    headers: token ? { Authorization: "Bearer " + token } : {},
-  });
+async function request(path, method = "GET", body) {
+  const headers = token ? { Authorization: "Bearer " + token } : {};
+  if (body) headers["Content-Type"] = "application/json";
+  const response = await fetch(path, { method, cache: "no-store", headers, body: JSON.stringify(body) });
   if (!response.ok) throw Object.assign(new Error("HTTP " + response.status), { status: response.status });
   return response.json();
 }
@@ -258,6 +256,8 @@ function showAdvice(result, sources) {
             const button = node("button", label);
             button.title = id;
             button.addEventListener("click", () => {
+              const snapshot = detail.parentElement.closest(".analysis-evidence");
+              if (snapshot) snapshot.open = true;
               detail.open = true;
               detail.querySelector("summary").focus();
               detail.scrollIntoView({ block: "center" });
@@ -274,32 +274,126 @@ function showAdvice(result, sources) {
   return body;
 }
 
-function analysisPanel(d, sources) {
-  const el = panel("Qwen 排查建议");
-  if (d.model_status !== "configured") {
-    el.append(notice("本地模型未配置，可继续复核上方证据。"));
-    return el;
+const verdictLabels = { helpful: "有用", not_helpful: "无用" };
+
+function feedbackPanel(path, analysis, view, refresh) {
+  const box = node("div", undefined, "analysis-feedback");
+  box.append(node("h3", "网管反馈"));
+  for (const entry of analysis.feedback) {
+    box.append(node("p", verdictLabels[entry.verdict] + " · " + entry.reviewer + " · " + timeText(entry.created_at) + " UTC"),
+      notice(entry.reason));
   }
+  const reviewer = analysis.reviewer;
+  if (!reviewer) {
+    box.append(notice("使用具名网管令牌可记录反馈。"));
+    return box;
+  }
+  if (analysis.feedback.some((entry) => entry.reviewer === reviewer)) return box;
+
+  const form = node("form");
+  const verdict = node("select");
+  for (const [value, text] of Object.entries(verdictLabels)) {
+    const option = node("option", text);
+    option.value = value;
+    verdict.append(option);
+  }
+  const reason = node("textarea");
+  reason.required = true;
+  reason.maxLength = 1000;
+  reason.rows = 2;
+  const verdictLabel = node("label", "建议是否有用"),
+    reasonLabel = node("label", "反馈理由"),
+    save = node("button", "保存反馈", "accent"),
+    status = notice("");
+  verdictLabel.append(verdict);
+  reasonLabel.append(reason);
+  status.setAttribute("role", "status");
+  form.append(verdictLabel, reasonLabel, save, status);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (save.disabled || !reason.value.trim()) return;
+    save.disabled = true;
+    try {
+      await request(path + "/feedback", "POST", {
+        job_id: analysis.job_id, verdict: verdict.value, reason: reason.value.trim(),
+      });
+      if (view === requestNumber && box.isConnected) refresh();
+    } catch (error) {
+      if (view !== requestNumber || !box.isConnected) return;
+      if (error.status === 401) return lock("令牌无效，请重新输入。");
+      if (error.status === 409) return refresh();
+      status.textContent = "反馈保存失败，请重试。";
+    } finally {
+      save.disabled = false;
+    }
+  });
+  box.append(form);
+  return box;
+}
+
+function analysisPanel(d) {
+  const el = panel("Qwen 排查建议");
   const run = node("button", "生成排查建议", "accent"),
     status = notice(""),
+    history = node("div", undefined, "analysis-history"),
     result = node("div");
-  status.setAttribute("role", "status");
   const view = requestNumber;
+  const path = "/api/incidents/" + encodeURIComponent(d.id);
+  let selectedJob = null;
+  status.setAttribute("role", "status");
+
+  async function showSaved(job) {
+    selectedJob = job;
+    for (const button of history.querySelectorAll("button")) {
+      button.setAttribute("aria-pressed", String(button.dataset.job === job));
+    }
+    result.replaceChildren(notice("正在读取历史建议…"));
+    try {
+      const entry = await request(path + "/analyses/" + encodeURIComponent(job));
+      if (view !== requestNumber || job !== selectedJob) return;
+      const sources = new Map();
+      const snapshot = node("details", undefined, "analysis-evidence");
+      snapshot.append(node("summary", "查看本版证据"),
+        timeline(entry.evidence, sources), topology(entry.evidence, sources), config(entry.evidence, sources));
+      result.replaceChildren(
+        notice(timeText(entry.created_at) + " UTC · " + (entry.elapsed_ms / 1000).toFixed(2) + " 秒"),
+        showAdvice(entry.advice, sources), snapshot, feedbackPanel(path, entry, view, () => showSaved(job)),
+      );
+    } catch (error) {
+      if (view !== requestNumber || job !== selectedJob) return;
+      if (error.status === 401) return lock("令牌无效，请重新输入。");
+      result.replaceChildren(notice("无法读取这版建议，请刷新证据。"));
+    }
+  }
+
+  async function refreshHistory() {
+    const rows = await request(path + "/analyses");
+    if (view !== requestNumber) return;
+    const buttons = rows.map((row) => {
+      const button = node("button", timeText(row.created_at) + " UTC · " + row.model_id + " · " + row.job_id.slice(0, 8));
+      button.dataset.job = row.job_id;
+      button.setAttribute("aria-pressed", String(row.job_id === selectedJob));
+      button.addEventListener("click", () => showSaved(row.job_id));
+      return button;
+    });
+    history.replaceChildren(node("h3", "分析历史"), ...(buttons.length ? buttons : [notice("暂无已保存的建议。")]));
+  }
+
   run.addEventListener("click", async () => {
     if (run.disabled) return;
     run.disabled = true;
     status.textContent = "正在等待本地模型…";
     try {
-      const url = "/api/incidents/" + encodeURIComponent(d.id) + "/analyses?evidence_revision=" + encodeURIComponent(d.evidence_revision);
+      const url = path + "/analyses?evidence_revision=" + encodeURIComponent(d.evidence_revision);
       const advice = await request(url, "POST");
       if (view !== requestNumber) return;
       if (advice.status !== "ready") {
         status.textContent = advice.status === "evidence_too_large" ? "证据超出模型输入预算，可手工复核。" : "本地模型未配置，可手工复核。";
         return;
       }
-      result.replaceChildren(showAdvice(advice, sources));
       status.textContent = "";
-      run.hidden = true;
+      await showSaved(advice.job_id);
+      await refreshHistory();
     } catch (error) {
       if (view !== requestNumber) return;
       if (error.status === 401) return lock("令牌无效，请重新输入。");
@@ -313,7 +407,14 @@ function analysisPanel(d, sources) {
       run.disabled = false;
     }
   });
-  el.append(run, status, result);
+  if (d.model_status === "configured") el.append(run, status);
+  else el.append(notice("本地模型未配置，可继续复核证据和历史建议。"));
+  el.append(history, result);
+  refreshHistory().catch((error) => {
+    if (view !== requestNumber) return;
+    if (error.status === 401) return lock("令牌无效，请重新输入。");
+    history.replaceChildren(notice("分析历史暂时无法读取。"));
+  });
   return el;
 }
 
@@ -338,7 +439,7 @@ function render(d) {
   const grid = node("div", undefined, "grid");
   const sources = new Map();
   grid.append(timeline(d, sources), topology(d, sources));
-  $("detail").replaceChildren(summary, grid, config(d, sources), analysisPanel(d, sources));
+  $("detail").replaceChildren(summary, grid, config(d, sources), analysisPanel(d));
 }
 async function load() {
   const n = ++requestNumber;

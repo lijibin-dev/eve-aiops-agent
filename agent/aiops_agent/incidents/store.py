@@ -6,6 +6,7 @@ from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from time import time
 
 
 @contextmanager
@@ -15,6 +16,7 @@ def database():
     db = sqlite3.connect(path, timeout=10)
     db.row_factory = sqlite3.Row
     try:
+        db.execute("PRAGMA foreign_keys=ON")
         with db:
             yield db
     finally:
@@ -35,7 +37,24 @@ def initialize():
                 device_id TEXT NOT NULL, observed_at REAL NOT NULL, version_id TEXT NOT NULL,
                 PRIMARY KEY(device_id, observed_at));
             CREATE TABLE IF NOT EXISTS worker_state (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS analyses (
+                job_id TEXT PRIMARY KEY, incident_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+                remote_id TEXT, created_at REAL NOT NULL, evidence_revision TEXT NOT NULL,
+                model_id TEXT NOT NULL, elapsed_ms INTEGER NOT NULL,
+                advice TEXT NOT NULL, evidence TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS analyses_by_incident ON analyses(incident_id,created_at);
+            CREATE INDEX IF NOT EXISTS analyses_by_age ON analyses(created_at);
+            CREATE TABLE IF NOT EXISTS feedback (
+                job_id TEXT NOT NULL REFERENCES analyses(job_id) ON DELETE CASCADE,
+                reviewer TEXT NOT NULL, created_at REAL NOT NULL,
+                verdict TEXT NOT NULL CHECK (verdict IN ('helpful', 'not_helpful')),
+                reason TEXT NOT NULL,
+                PRIMARY KEY(job_id,reviewer)
+            );
         """)
+        if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+            db.execute("PRAGMA user_version=1")
 
 
 def archive(snapshot):
@@ -60,7 +79,9 @@ def archive(snapshot):
         db.execute("INSERT OR IGNORE INTO revisions VALUES (?,?)", (stamp, json.dumps(projection)))
         db.execute("DELETE FROM revisions WHERE stamp < ?", (stamp - 14 * 86400,))
         db.execute("DELETE FROM config_samples WHERE observed_at < ?", (stamp - 14 * 86400,))
-        db.execute("DELETE FROM events WHERE received < ?", (stamp - 14 * 86400,))
+        db.execute("DELETE FROM analyses WHERE created_at < ?", (stamp - 90 * 86400,))
+        db.execute("""DELETE FROM events WHERE received < ? AND NOT EXISTS
+                      (SELECT 1 FROM analyses WHERE incident_id=events.id)""", (stamp - 14 * 86400,))
 
 
 def record_config_sample(device_id, observation):
@@ -73,3 +94,23 @@ def revision(db, at):
     row = db.execute("SELECT projection FROM revisions WHERE stamp<=? ORDER BY stamp DESC LIMIT 1",
                      (at,)).fetchone()
     return json.loads(row[0]) if row else None
+
+
+def save_analysis(report, evidence, advice, elapsed_ms):
+    topology = report["topology"]
+    with database() as db:
+        db.execute("""INSERT INTO analyses
+                      (job_id,incident_id,remote_id,created_at,evidence_revision,model_id,elapsed_ms,advice,evidence)
+                      VALUES (?,?,?,?,?,?,?,?,?)""",
+                   (advice["job_id"], report["id"], topology["remote_device_id"] if topology else None,
+                    time(), report["evidence_revision"], advice["model_id"], elapsed_ms,
+                    json.dumps(advice, ensure_ascii=False), json.dumps(evidence, ensure_ascii=False)))
+
+
+def record_feedback(db, job_id, reviewer, verdict, reason):
+    db.execute("""INSERT INTO feedback VALUES (?,?,?,?,?)
+                  ON CONFLICT(job_id,reviewer) DO NOTHING""", (job_id, reviewer, time(), verdict, reason))
+    row = db.execute("SELECT * FROM feedback WHERE job_id=? AND reviewer=?", (job_id, reviewer)).fetchone()
+    if (row["verdict"], row["reason"]) != (verdict, reason):
+        return None
+    return dict(row)

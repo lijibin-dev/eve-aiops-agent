@@ -158,4 +158,4 @@ def request_advice(base, headers, payload, report, structured, facts, alias_to_r
     if report["mapping"] == "unproven" and not any(s.strip() for s in advice.missing_evidence):
         raise ValueError("Missing evidence gap")
     return {"status": "ready", "source": "local_model", "model_id": response.get("model") or model_id,
-            "job_id": str(uuid4()), "facts_source": "observations" if structured else "local_model", **advice.model_dump()}
+            "job_id": str(uuid4()), "prompt_version": "eos-uplink-schema-v1" if structured else "eos-uplink-prompt-v1", "facts_source": "observations" if structured else "local_model", **advice.model_dump()}

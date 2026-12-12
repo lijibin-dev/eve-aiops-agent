@@ -21,9 +21,16 @@ async function checkAdvice(page, vrf) {
     const cited = panel.getByTitle(id, { exact: true }).first();
     await cited.click();
     assert.ok(await page.evaluate(() => document.activeElement?.closest("details")?.open));
-    assert.ok((await page.locator("details:focus-within").innerText()).includes(id));
+    assert.ok((await page.locator("summary:focus").locator("..").innerText()).includes(id));
   }
   if (vrf === "RED") assert.ok(advice.missing_evidence.length > 0);
+  await panel.getByLabel("反馈理由").fill("合成回放验收，证据引用可打开。");
+  await panel.getByRole("button", { name: "保存反馈" }).click();
+  await panel.getByText("有用 · lab-demo", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "刷新证据" }).click();
+  const saved = panel.getByRole("button", { name: new RegExp(advice.job_id.slice(0, 8)) });
+  await saved.click();
+  await panel.getByText("有用 · lab-demo", { exact: false }).waitFor();
   console.log(vrf, advice.model_id, advice.job_id, advice.counterevidence.map((v) => v.text));
 }
 async function check() {

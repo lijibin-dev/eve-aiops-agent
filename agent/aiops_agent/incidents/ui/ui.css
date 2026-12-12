@@ -345,3 +345,40 @@ main {
   color: var(--mint);
   font-size: 13px;
 }
+
+.analysis-history, .analysis-feedback, .analysis-evidence {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--edge);
+}
+.analysis-history button {
+  margin: 6px 6px 0 0;
+  white-space: normal;
+}
+.analysis-history button[aria-pressed="true"] {
+  border-color: var(--mint);
+}
+.analysis-evidence > summary {
+  cursor: pointer;
+  color: var(--mint);
+}
+.analysis-evidence > section {
+  margin-top: 10px;
+}
+.analysis-feedback label {
+  display: block;
+  margin: 8px 0;
+}
+.analysis-feedback textarea, .analysis-feedback select {
+  display: block;
+  max-width: 100%;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font: inherit;
+}
+.analysis-feedback textarea {
+  width: min(100%, 40rem);
+}
