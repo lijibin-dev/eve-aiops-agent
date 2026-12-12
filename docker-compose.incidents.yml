@@ -1,0 +1,36 @@
+services:
+  agent:
+    environment:
+      AIOPS_INCIDENTS_ENABLED: "true"
+    volumes:
+      - incident-state:/app/data/incidents
+  incident-loki:
+    image: grafana/loki:3.4.2
+    command: ["-config.file=/etc/loki/config.yml", "-config.expand-env=true"]
+    restart: unless-stopped
+    volumes:
+      - ./deploy/incidents/loki.yaml:/etc/loki/config.yml:ro
+      - incident-logs:/loki
+  incident-vector:
+    image: timberio/vector:0.45.0-debian
+    restart: unless-stopped
+    depends_on: [incident-loki]
+    ports:
+      - "${AIOPS_SYSLOG_BIND:-127.0.0.1}:5514:5514/tcp"
+    volumes:
+      - ./deploy/incidents/vector.yaml:/etc/vector/vector.yaml:ro
+      - incident-buffer:/var/lib/vector
+  incident-worker:
+    build: ./agent
+    command: ["python", "-m", "aiops_agent.incidents.worker"]
+    restart: unless-stopped
+    depends_on: [incident-loki]
+    environment:
+      AIOPS_LOKI_URL: http://incident-loki:3100
+      AIOPS_SYSLOG_RELAYS: "${AIOPS_SYSLOG_RELAYS:-}"
+    volumes:
+      - incident-state:/app/data/incidents
+volumes:
+  incident-state:
+  incident-logs:
+  incident-buffer:

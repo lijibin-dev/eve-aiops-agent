@@ -1,0 +1,36 @@
+data_dir: "${VECTOR_DATA_DIR:-/var/lib/vector}"
+sources:
+  eos:
+    type: socket
+    mode: tcp
+    address: "${SYSLOG_LISTEN:-0.0.0.0:5514}"
+    framing:
+      method: newline_delimited
+      newline_delimited:
+        max_length: 16384
+transforms:
+  normalize:
+    type: remap
+    inputs: [eos]
+    drop_on_abort: true
+    drop_on_error: true
+    source: |
+      sender = .host
+      parsed = parse_syslog!(string!(.message))
+      msg = string!(parsed.message)
+      if !match(msg, r'^%(LINEPROTO-5-UPDOWN: Line protocol on Interface [A-Za-z0-9/.-]{1,64}, changed state to (up|down)|BGP-5-ADJCHANGE: peer [0-9.]+ \(VRF [A-Za-z0-9_.:-]{1,64} AS [0-9]+\) old state [A-Za-z]+ event [A-Za-z]+ new state [A-Za-z]+)$') { abort }
+      received = now()
+      . = {"id":uuid_v4(), "timestamp":received, "received_at":received, "device_time":parsed.timestamp, "hostname":parsed.hostname, "message":msg, "sender":sender}
+sinks:
+  loki:
+    type: loki
+    inputs: [normalize]
+    endpoint: "${AIOPS_LOKI_URL:-http://incident-loki:3100}"
+    encoding:
+      codec: json
+    labels:
+      job: eve-lab-eos
+    buffer:
+      type: disk
+      max_size: 268435488
+      when_full: block

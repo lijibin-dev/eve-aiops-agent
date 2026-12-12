@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import time
@@ -39,6 +40,12 @@ def run_once(settings):
             try:
                 raw=h.fetch_config(device,settings)
                 result=h.record_backup(device,raw,source='drift_watch')
+                if os.getenv("AIOPS_INCIDENTS_ENABLED", "").lower() == "true":
+                    from .incidents.store import record_config_sample
+                    try:
+                        record_config_sample(device.id, result)
+                    except (OSError, sqlite3.Error) as exc:
+                        logging.getLogger(__name__).warning("Incident config sample unavailable (%s)", type(exc).__name__)
                 detection=h.detect_drift(device.id)
                 with h.connect() as db:
                     db.execute('INSERT OR REPLACE INTO config_watch_devices VALUES (?,?,?,?,?,?,?)',

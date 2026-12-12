@@ -1,0 +1,151 @@
+"""Derive an incident at the observation time, using stored evidence only."""
+import os
+from datetime import datetime, timezone
+from ipaddress import ip_address, ip_network
+
+from .. import config_history, config_management
+from ..model import stable_id
+from .store import revision
+
+WINDOW = 90
+
+
+def iso(stamp):
+    return datetime.fromtimestamp(stamp, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def fresh(row, stamp):
+    if row.get("freshness") != "fresh" or not row.get("last_success_at"):
+        return False
+    age = stamp - datetime.fromisoformat(row["last_success_at"]).timestamp()
+    return 0 <= age <= row["ttl_seconds"]
+
+
+def physical_mapping(snapshot, event, port, at, visible):
+    if not snapshot:
+        return None
+    peer = ip_address(event["peer"])
+    # Include competing routes before choosing longest prefix. An ambiguous ECMP
+    # or a more specific non-connected route must not validate a direct uplink.
+    routes = [r for r in snapshot["routes"]
+              if r["device_id"] == event["device"] and r["vrf"] == event["vrf"]
+              and r.get("selected") and peer in ip_network(r["prefix"])]
+    if not routes:
+        return None
+    longest = max(ip_network(r["prefix"]).prefixlen for r in routes)
+    best = [r for r in routes if ip_network(r["prefix"]).prefixlen == longest]
+    if len(best) != 1:
+        return None
+    route = best[0]
+    iid = stable_id("interface", event["device"], port)
+    if (route["protocol"].lower() != "connected" or route["interface_id"] != iid
+            or route.get("next_hop") or not fresh(route, at)):
+        return None
+    links = [l for l in snapshot["links"] if iid in (l["local_interface_id"], l["remote_interface_id"])
+             and l["type"] == "physical" and l["confirmation"] == "confirmed"
+             and {l["from_id"], l["to_id"]} <= visible and fresh(l, at)
+             and any(e["source"] == "lldp" and fresh(e, at) for e in l["evidence"])]
+    if len(links) != 1:
+        return None
+    link = links[0]
+    forward = iid == link["local_interface_id"]
+    return {"route": route, "link": link, "revision_at": snapshot["observed_at"],
+            "remote_device_id": link["to_id"] if forward else link["from_id"],
+            "remote_port": link["remote_interface"] if forward else link["local_interface"]}
+
+
+def config_at(incident_db, device, first, last):
+    # Choose actual observations, including same-version successes. Bound the
+    # interval so an old backup cannot silently represent the fault window.
+    query = """SELECT version_id,observed_at,source FROM backup_observations
+               WHERE device_id=? AND status IN ('saved','unchanged')
+               AND observed_at BETWEEN ? AND ? """
+    with config_history.connect() as db:
+        before = db.execute(query + "ORDER BY observed_at DESC,id DESC LIMIT 1",
+                            (device, first - 900, first)).fetchone()
+        after = db.execute(query + "ORDER BY observed_at,id LIMIT 1",
+                           (device, last, last + 900)).fetchone()
+    sample = """SELECT version_id,observed_at,'drift_watch' AS source FROM config_samples
+                WHERE device_id=? AND observed_at BETWEEN ? AND ? """
+    prior = incident_db.execute(sample + "ORDER BY observed_at DESC LIMIT 1",
+                                (device, first - 900, first)).fetchone()
+    later = incident_db.execute(sample + "ORDER BY observed_at LIMIT 1",
+                                (device, last, last + 900)).fetchone()
+    if prior and (not before or prior["observed_at"] > before["observed_at"]):
+        before = prior
+    if later and (not after or later["observed_at"] < after["observed_at"]):
+        after = later
+    if not before or not after:
+        return {"review": "insufficient_observations"}
+    try:
+        diff = config_management.compare_versions(device, before["version_id"], after["version_id"])
+    except (ValueError, OSError):
+        return {"review": "unavailable_versions"}
+    changes = diff["changes"]
+    review = "unchanged"
+    if changes:
+        review = "description_only"
+        for change in changes:
+            if change["category"] != "interface" or change["operation"] != "modified":
+                review = "competing_change"
+                break
+            # Preserve command order. Only description lines may differ.
+            def operational_lines(side):
+                return [r for r in change[side] if not r["command"].startswith("description ")]
+            if operational_lines("before") != operational_lines("after"):
+                review = "competing_change"
+                break
+    return {"review": review, "observations": [dict(before), dict(after)], **diff}
+
+
+def build(db, anchor, visible):
+    device, at = anchor["device"], anchor["stamp"]
+    rows = [dict(r) for r in db.execute(
+        "SELECT * FROM events WHERE device=? AND stamp BETWEEN ? AND ? ORDER BY stamp,id",
+        (device, at - WINDOW, at + WINDOW))]
+    candidates = [r for r in rows if r["kind"] == "interface_down"]
+    matches = []
+    for r in candidates:
+        start = min(at, r["stamp"])
+        match = physical_mapping(revision(db, start), anchor, r["port"], start, visible)
+        if match:
+            matches.append((r, match))
+    # A flap that recovered before another down on the same port is a separate
+    # episode. Prefer the closest preceding down over a later recurrence.
+    preceding = [(r, m) for r, m in matches if r["stamp"] <= at]
+    if preceding:
+        matches = [preceding[-1]] if len({r["port"] for r, _ in preceding}) == 1 else []
+    down, mapping = matches[0] if len(matches) == 1 else (None, None)
+    if down is None and len(candidates) == 1:
+        down = candidates[0]  # Display concurrent observations without asserting a mapping.
+    session = [r for r in rows if (r["peer"], r["vrf"]) == (anchor["peer"], anchor["vrf"])
+               and r["stamp"] > at]
+    bgp_up = session[0] if session and session[0]["kind"] == "bgp_established" else None
+    port_events = [r for r in rows if down and r["port"] == down["port"] and r["stamp"] > down["stamp"]]
+    port_up = port_events[0] if port_events and port_events[0]["kind"] == "interface_up" else None
+    primary = sorted((r for r in (down, anchor, port_up, bgp_up) if r), key=lambda r: (r["stamp"], r["id"]))
+    first, last = primary[0]["stamp"], primary[-1]["stamp"]
+    cfg = config_at(db, device, first, last)
+    order = "uncertain"
+    if down:
+        delta = at - down["stamp"]
+        bound = float(os.getenv("AIOPS_CLOCK_ERROR_MS", "3000")) / 1000
+        if abs(delta) > 2 * max(0, bound):
+            order = "interface_first" if delta > 0 else "bgp_first"
+    witnesses = []
+    refs = []
+    if mapping:
+        refs = [mapping["link"]["id"], mapping["route"]["id"]]
+        witnesses = [dict(r) for r in db.execute(
+            "SELECT * FROM events WHERE device=? AND port=? AND stamp BETWEEN ? AND ? ORDER BY stamp,id",
+            (mapping["remote_device_id"], mapping["remote_port"], first - 5, last + 5))]
+    evidence = [r["id"] for r in primary + witnesses] + refs
+    if "before" in cfg:
+        evidence.extend([cfg["before"]["fingerprint"], cfg["after"]["fingerprint"]])
+    return {"id": anchor["id"], "device_id": device, "neighbor": anchor["peer"], "vrf": anchor["vrf"],
+            "mapping": "supported" if mapping else "unproven", "mapping_evidence_ids": refs,
+            "local_port": down["port"] if down else None, "remote_port": mapping["remote_port"] if mapping else None,
+            "order": order, "recovery": ("recovered" if port_up else "awaiting_interface") if bgp_up else "awaiting_bgp",
+            "primary_timeline": [[r["id"], r["kind"], iso(r["stamp"])] for r in primary],
+            "observations": primary, "corroborating_logs": witnesses, "topology": mapping,
+            "config_review": cfg["review"], "config": cfg, "evidence_ids": list(dict.fromkeys(evidence))}

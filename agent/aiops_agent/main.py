@@ -22,6 +22,8 @@ from .firewall_api import router as firewall_router
 from .business_flows import router as business_router
 from .config_management import tracked_backup, get_schedule, apply_daily_schedule, restore_token
 from . import config_watch
+from .incidents import store as incident_store
+from .incidents.api import router as incident_router
 from .inventory import load_inventory, inventory_status
 from .inventory_runtime import InventoryRuntime, interval_seconds as inventory_refresh_interval
 from .lifecycle import can_collect, policy as lifecycle_policy, prometheus_inventory
@@ -60,13 +62,19 @@ app.include_router(business_router())
 app.include_router(discovery_router(settings,collector))
 
 
+incidents_enabled = os.getenv("AIOPS_INCIDENTS_ENABLED", "").lower() == "true"
+incident_archiver = None
+if incidents_enabled:
+    app.include_router(incident_router(lambda: collector.snapshot()[0]))
+
+
 def _hour_minute(value: str) -> tuple[int, int]:
     hour, minute = value.split(":", maxsplit=1)
     return int(hour), int(minute)
 
 
 async def _collect_loop_once() -> None:
-    global interface_sync_task
+    global interface_sync_task, incident_archiver
     await asyncio.to_thread(collector.collect_all)
     design = None
     if settings.nautobot_url and settings.nautobot_token:
@@ -87,9 +95,21 @@ async def _collect_loop_once() -> None:
                           **lifecycle_policy(d)} for d in current]
     snapshot = await asyncio.to_thread(build_snapshot, results, design, load_snapshot())
     await asyncio.to_thread(save_snapshot, snapshot)
+    if incidents_enabled:
+        if incident_archiver is None or incident_archiver.done():
+            incident_archiver = asyncio.create_task(_archive_incident_snapshot(snapshot))
+        else:
+            logger.warning("Incident archive busy: skipped revision %s", snapshot.observed_at)
     if settings.nautobot_url and settings.nautobot_token:
         if interface_sync_task is None or interface_sync_task.done():
             interface_sync_task = asyncio.create_task(_sync_interfaces_background())
+
+
+async def _archive_incident_snapshot(snapshot):
+    try:
+        await asyncio.to_thread(incident_store.archive, snapshot)
+    except Exception as exc:
+        logger.error("Incident archive failed (%s)", type(exc).__name__)
 
 
 async def _inventory_refresh_once() -> None:
@@ -165,6 +185,8 @@ async def _compare_once() -> None:
 
 @app.on_event("startup")
 async def startup() -> None:
+    if incidents_enabled:
+        await asyncio.to_thread(incident_store.initialize)
     from .firewall_execution import recover_interrupted
     await asyncio.to_thread(recover_interrupted)
     from .discovery import recover as recover_discovery
@@ -217,6 +239,8 @@ async def startup() -> None:
 @app.on_event("shutdown")
 async def shutdown() -> None:
     scheduler.shutdown(wait=False)
+    if incident_archiver:
+        await incident_archiver
 
 
 @app.get("/healthz", response_class=PlainTextResponse)

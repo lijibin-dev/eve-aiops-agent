@@ -1,0 +1,162 @@
+"""Exercise production ingestion, historical selection, config store and HTTP routes."""
+from io import BytesIO
+import json
+import os
+import tempfile
+import unittest
+from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from aiops_agent import config_history
+from aiops_agent.incidents import model, store, worker
+from aiops_agent.incidents.api import router
+from replay_eos_uplink import FIXTURE, load_inputs, replay
+
+GOLD = json.loads((FIXTURE / "expected.json").read_text())
+
+
+def seed(name, received_at=None):
+    case, frames = load_inputs(name)
+    bundle = replay(name)
+    leaf = SimpleNamespace(**case["devices"][0], platform="arista_eos")
+    for item in case["config_observations"]:
+        raw = (FIXTURE / item["file"]).read_text()
+        if name == "peer_removed" and item["file"] == "leaf-after.cfg":
+            raw = raw.replace("      neighbor 192.0.2.1 remote-as 65101\n", "")
+        with patch.object(config_history.time, "time", return_value=datetime.fromisoformat(item["observed_at"]).timestamp()):
+            config_history.record_backup(leaf, raw, exercise_id=case["case_id"])
+    topo = bundle["topology"]
+    # Pre-fault inventory can identify logs even when the LLDP/RIB run is late.
+    store.archive(SimpleNamespace(**{**topo, "observed_at": "2026-12-11T09:39:00Z", "routes": [], "links": []}))
+    store.archive(SimpleNamespace(**topo))
+    if received_at:
+        store.archive(SimpleNamespace(**{**topo, "observed_at": received_at, "routes": [], "links": []}))
+    return case, frames
+
+
+def service(case):
+    app = FastAPI()
+    devices = [SimpleNamespace(**d) for d in case["devices"]]
+    app.include_router(router(lambda: devices))
+    return TestClient(app, headers={"Authorization": "Bearer synthetic-test"})
+
+
+def loki_rows(frames):
+    records = []
+    for f in frames:
+        _, stamp, hostname, _, _, _, _, message = f["frame"].split(" ", 7)
+        records.append({**f, "device_time": stamp, "hostname": hostname, "message": message})
+    return records
+
+
+class PipelineTests(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {
+            "AIOPS_CONFIG_HISTORY_PATH": tmp + "/history", "AIOPS_INCIDENT_DB": tmp + "/events.sqlite3",
+            "AIOPS_INCIDENT_TOKEN": "synthetic-test", "AIOPS_QWEN_BASE_URL": "", "AIOPS_QWEN_MODEL": "",
+            "AIOPS_SYSLOG_RELAYS": "",
+        }))
+        store.initialize()
+
+    def run_case(self, name):
+        case, frames = seed(name)
+        rows = loki_rows(frames)
+        now = int(datetime.fromisoformat("2026-12-11T09:43:00Z").timestamp()) * worker.NANO
+
+        def read(start, end, limit):
+            return [r for r in rows if start <= int(datetime.fromisoformat(r["received_at"]).timestamp() * worker.NANO) <= end][:limit]
+        for _ in range(7):
+            worker.poll(read, now)
+        client = service(case)
+        with patch.dict(os.environ, {"AIOPS_CLOCK_ERROR_MS": str(case["clock_error_ms"])}):
+            response = client.get("/api/incidents/leaf-102")
+        self.assertEqual(response.status_code, 200, response.text)
+        report = response.json()
+        self.assertEqual([report[k] for k in ("mapping", "order", "recovery", "config_review")],
+                         GOLD["variants"][name])
+        self.assertEqual(report["primary_timeline"], GOLD["primary_timeline"][:3 if name == "missing_bgp_up" else 4])
+        self.assertEqual(len(client.get("/api/incidents").json()), 1)
+        self.assertEqual(report["config"]["observations"][0]["observed_at"],
+                         datetime.fromisoformat(case["config_observations"][0]["observed_at"]).timestamp())
+        if report["mapping"] == "supported":
+            self.assertEqual(report["remote_port"], "Ethernet5")
+            self.assertEqual([r["id"] for r in report["corroborating_logs"]], ["spine-201"])
+        else:
+            self.assertFalse(report["mapping_evidence_ids"])
+        self.assertEqual(client.post("/api/incidents/leaf-102/analyses").json(), {"status": "not_configured"})
+        return client
+
+    def test_baseline_and_access(self):
+        client = self.run_case("baseline")
+        self.assertEqual(client.get("/api/incidents", headers={"Authorization": ""}).status_code, 401)
+        self.assertEqual(client.get("/api/incidents/spine-201").status_code, 404)
+
+    def test_wrong_vrf(self):
+        self.run_case("wrong_vrf")
+
+    def test_future_snapshot(self):
+        self.run_case("future_snapshot")
+
+    def test_competing_config(self):
+        self.run_case("peer_removed")
+
+    def test_clock_overlap(self):
+        self.run_case("clock_overlap")
+
+    def test_partial_recovery(self):
+        self.run_case("missing_bgp_up")
+
+    def test_retry(self):
+        self.run_case("reordered_retry")
+
+    def test_untrusted_sender_and_unchanged_checkpoint_on_failure(self):
+        case, frames = seed("baseline")
+        row = {**loki_rows(frames)[0], "sender": "203.0.113.30"}
+        with store.database() as db:
+            self.assertEqual(worker.insert(db, row, case["devices"], set()), "unbound")
+        with self.assertRaises(TimeoutError):
+            worker.poll(lambda *args: (_ for _ in ()).throw(TimeoutError()))
+        with store.database() as db:
+            self.assertIsNone(db.execute("SELECT value FROM worker_state").fetchone())
+
+    def test_model_adapter_and_rejected_evidence(self):
+        client = self.run_case("baseline")
+        report = client.get("/api/incidents/leaf-102").json()
+        item = {"text": "核对该接口的同期日志。", "evidence_ids": ["leaf-101"]}
+        advice = {"facts": [item], "next_checks": [item], "hypotheses": [],
+                  "counterevidence": [], "missing_evidence": []}
+        def reply():
+            return BytesIO(json.dumps({"model": "stub", "choices": [{"message": {
+                "content": json.dumps(advice)}}]}).encode())
+        with patch.dict(os.environ, {"AIOPS_QWEN_BASE_URL": "http://localhost:9999/v1",
+                                     "AIOPS_QWEN_MODEL": "stub"}), patch.object(model, "build_opener") as opener:
+            opener.return_value.open.return_value = reply()
+            self.assertEqual(model.analyze(report)["model_id"], "stub")
+            request = opener.return_value.open.call_args.args[0]
+            self.assertEqual(request.full_url, "http://localhost:9999/v1/chat/completions")
+            self.assertEqual(json.loads(request.data)["model"], "stub")
+            item["evidence_ids"] = ["unrelated"]
+            opener.return_value.open.return_value = reply()
+            with self.assertRaises(ValueError):
+                model.analyze(report)
+
+    def test_watcher_brackets_incident_when_ordinary_samples_are_absent(self):
+        client = self.run_case("baseline")
+        cfg = client.get("/api/incidents/leaf-102").json()["config"]
+        for obs in cfg["observations"]:
+            store.record_config_sample(GOLD["device_id"], {
+                "version_id": obs["version_id"], "last_observed_at": obs["observed_at"]})
+        with config_history.connect() as db:
+            db.execute("DELETE FROM backup_observations")
+        cfg = client.get("/api/incidents/leaf-102").json()["config"]
+        self.assertEqual(cfg["review"], "description_only")
+        self.assertEqual([r["source"] for r in cfg["observations"]], ["drift_watch"] * 2)
+
+    def test_saturated_timestamp_retains_watermark(self):
+        with self.assertRaisesRegex(ValueError, "Saturated Loki timestamp"):
+            list(worker.pages(10, 10, lambda *_: [{}, {}], limit=2))
