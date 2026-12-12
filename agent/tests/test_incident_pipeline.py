@@ -53,6 +53,14 @@ def loki_rows(frames):
     return records
 
 
+def sampling_check(report, mode):
+    refs = [report["config"][side]["fingerprint"] for side in ("before", "after")]
+    if mode == "json_schema":
+        refs = [f"E{report['evidence_ids'].index(ref) + 1}" for ref in refs]
+    return {"text": "两份快照仅接口描述不同，两次采样之间的配置变更仍待查，请核对配置审计记录。",
+            "evidence_ids": refs}
+
+
 class PipelineTests(unittest.TestCase):
     def setUp(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
@@ -117,7 +125,7 @@ class PipelineTests(unittest.TestCase):
                     advice = {"facts": [cite("同期存在 BLUE 路由。")],
                               "hypotheses": [{"text": conclusion, "evidence_ids": [evidence_id]}],
                               "counterevidence": [], "missing_evidence": ["RED 实际出接口。"],
-                              "next_checks": [cite(check)]}
+                              "next_checks": [cite(check), sampling_check(report, mode)]}
                     return {"choices": [{"message": {"content": json.dumps(advice)}}]}
                 valid = model.CROSS_VRF_ASSESSMENT
                 history = client.get(path).json()
@@ -138,6 +146,37 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(infer.call_count, 2)
                 self.assertEqual(corrected.json()["hypotheses"][0], {"text": valid, "evidence_ids": [route]})
                 self.assertEqual(len(client.get(path).json()), len(history) + 1)
+
+    def test_description_only_checks_are_cited_and_do_not_rule_out_intervening_changes(self):
+        client = self.run_case("baseline")
+        url = "/api/incidents/leaf-102/analyses"
+        report = client.get("/api/incidents/leaf-102").json()
+        for mode in ("json_schema", "prompt"):
+            with self.subTest(mode=mode), patch.dict(os.environ, {
+                "AIOPS_QWEN_BASE_URL": "http://localhost/v1", "AIOPS_QWEN_MODEL": "stub",
+                "AIOPS_QWEN_OUTPUT_MODE": mode,
+            }):
+                check = sampling_check(report, mode)
+                def reply(text, check_item):
+                    cite = {"text": text, "evidence_ids": check["evidence_ids"]}
+                    advice = {"facts": [cite], "next_checks": [check_item], "hypotheses": [],
+                              "counterevidence": [cite], "missing_evidence": []}
+                    return {"choices": [{"message": {"content": json.dumps(advice)}}]}
+                good = "两次采样点可见的差异仅在接口描述。"
+                initial = client.get(url).json()
+                for bad in (reply("配置采样仅显示接口描述变更，无功能性配置改动。", check),
+                            reply("故障窗口内未发生配置变更。", check),
+                            reply(good, {**check, "text": "核对接口错误计数。"}),
+                            reply(good, {**check, "evidence_ids": check["evidence_ids"][:1]})):
+                    with patch.object(model, "complete", return_value=bad) as infer:
+                        self.assertEqual(client.post(url).status_code, 502)
+                        self.assertEqual(infer.call_count, 2)
+                    self.assertEqual(client.get(url).json(), initial)
+                with patch.object(model, "complete", side_effect=[bad, reply(good, check)]):
+                    result = client.post(url)
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(set(result.json()["next_checks"][0]["evidence_ids"]),
+                                 {report["config"][side]["fingerprint"] for side in ("before", "after")})
 
     def test_future_snapshot(self):
         self.run_case("future_snapshot")
@@ -168,7 +207,7 @@ class PipelineTests(unittest.TestCase):
         client = self.run_case("baseline")
         report = client.get("/api/incidents/leaf-102").json()
         item = {"text": "核对该接口的同期日志。", "evidence_ids": ["leaf-101"]}
-        advice = {"facts": [item], "next_checks": [item], "hypotheses": [],
+        advice = {"facts": [item], "next_checks": [item, sampling_check(report, "prompt")], "hypotheses": [],
                   "counterevidence": [], "missing_evidence": []}
         def reply():
             return BytesIO(json.dumps({"model": "stub", "choices": [{"message": {
@@ -182,6 +221,7 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(json.loads(request.data)["model"], "stub")
             self.assertNotIn("response_format", json.loads(request.data))
             with patch.dict(os.environ, {"AIOPS_QWEN_OUTPUT_MODE": "json_schema"}):
+                advice["next_checks"][1] = sampling_check(report, "json_schema")
                 item["evidence_ids"] = ["E1"]
                 opener.return_value.open.return_value = reply()
                 advice_result = model.analyze(report)

@@ -29,6 +29,11 @@ def run_case(client, incident, vrf, mapping):
         raise ValueError(f"{incident}: missing model analysis")
     if mapping == "unproven" and not advice["missing_evidence"]:
         raise ValueError(f"{incident}: missing explanation of evidence gap")
+    if report["config_review"] == "description_only":
+        refs = {report["config"][side]["fingerprint"] for side in ("before", "after")}
+        if not any("两次采样之间的配置变更仍待查" in item["text"] and refs <= set(item["evidence_ids"])
+                   for item in advice["counterevidence"] + advice["next_checks"]):
+            raise ValueError(f"{incident}: missing cited configuration sampling caveat")
     if report["mapping_context"]["reason"] == "other_vrf_only":
         routes = {row["id"] for row in report["mapping_context"]["other_routes"]}
         if (advice.get("hypotheses_source") != "cross_vrf_evidence_rule" or len(advice["hypotheses"]) != 1

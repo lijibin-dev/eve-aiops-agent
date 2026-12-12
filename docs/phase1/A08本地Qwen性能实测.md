@@ -73,3 +73,20 @@ PYTHONPATH=. python tests/benchmark_qwen.py --runs 20 --queue-metrics --output /
 Mac RED 保存的判词为“缺少目标 VRF 中该邻居到出接口的映射，上联中断与 BGP 邻居中断的因果关系待查”。Qwen 引用 BLUE 直连路由 `4ae54253-307d-5743-8148-1de1e8ab4a92` 说明缺口，并建议核对 RED 的 RIB 与 BGP 邻居本地接口。原 500-token 条件下三次 RED 均首次生成通过。BLUE 正例在两个入口继续返回两端链路的核查建议。上节的 20 次性能数据属于原版基准。
 
 使用同一份合成样例，通过 `tests/verify_qwen_cases.py` 复核常规输出；运行 `tests/benchmark_qwen.py --runs 1 --red-runs 3 --output /tmp/a08-vrf-v2.jsonl` 可复现短输出对照。真实模型为 `local-chat`。原始记录在本机 `reports/phase1/cross-vrf-verdict-mac.json` 和 `reports/phase1/cross-vrf-verdict-release.jsonl`。现场网工仍需独立审查建议。
+
+## 2026-12-12 BLUE 配置采样结论复测
+
+原结果将两个采样点之间可见的接口描述差异概括为“无功能性配置改动”。合成案例仅保存 09:40 和 09:43 UTC 的两份配置，在这三分钟内执行操作后再恢复，会产生同样的端点差异。新版对 `description_only` 要求模型在反证或核查建议中明确写出“两次采样之间的配置变更仍待查”，并在该条引用两份快照。服务端在分析入库前校验提示、引用和已知的过度断言。缺引用、缺待查说明或附带矛盾断言时最多重试一次，再次无效返回 HTTP 502。
+
+| 入口与案例 | 任务 ID | 完整响应（秒） |
+| --- | --- | ---: |
+| Mac BLUE | `53b78f73-ef08-4f95-9d03-0e5a28186dcf` | 19.300 |
+| Mac RED | `a7b2da52-58c5-408c-9a77-6e5636efdb63` | 16.290 |
+| 500-token BLUE | `47c646e3-bd60-4cb4-9441-f1f64d8ef7d4` | 18.136 |
+| 500-token BLUE | `5a210534-00b2-4d0d-8dfb-a670c6ccf2e1` | 14.794 |
+| 500-token BLUE | `4f44e1b4-37c6-4416-a9c9-b80de00c764d` | 14.126 |
+| 500-token RED | `f0bb56af-6505-4fcd-bd93-972b37e5e5b1` | 11.693 |
+
+Mac 常规入口和原 500-token 条件共 4 次 BLUE 推理，均由真实模型 `local-chat` 输出采样间变更待查并给出配置审计或提交记录的补证方向。Mac BLUE 任务的引用在浏览器内分别打开了 09:40 的事前观察与 09:43 的事后观察。RED 两次对照同时保留了目标 VRF 出接口未获证明、因果关系待查的判定。此前性能基准和历史建议按原版本保留。
+
+可用 `tests/verify_qwen_cases.py` 检查常规条件，用 `tests/benchmark_qwen.py --runs 3 --red-runs 1 --output /tmp/a08-config-sampling.jsonl` 复测短输出条件。原始响应保存在本机 `reports/phase1/config-samples-v2-mac.json` 与 `reports/phase1/config-samples-v2-short.jsonl`。现场网工对建议的实用性仍待签评。

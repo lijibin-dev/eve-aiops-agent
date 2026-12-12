@@ -75,6 +75,38 @@ class CrossVrfAdviceError(ValueError):
 CROSS_VRF_ASSESSMENT = "缺少目标 VRF 中该邻居到出接口的映射，上联中断与 BGP 邻居中断的因果关系待查。"
 
 
+class SamplingAdviceError(ValueError):
+    """The advice claims more than can be inferred from two point-in-time samples."""
+
+
+SAMPLING_GAP = "两次采样之间的配置变更仍待查"
+
+
+def sampling_refs(report):
+    cfg = report["config"]
+    if cfg["review"] != "description_only":
+        return set()
+    return {cfg[side]["fingerprint"] for side in ("before", "after")}
+
+
+def check_sampling_advice(advice, refs):
+    # Require a model-authored review item to carry both snapshot citations.
+    if not any(SAMPLING_GAP in item.text and refs <= set(item.evidence_ids)
+               for item in advice.counterevidence + advice.next_checks):
+        raise SamplingAdviceError("Missing cited sampling interval limitation")
+    overclaim = re.compile(
+        r"(?:无|不存在|没有|未发生|未进行)(?:任何)?(?:功能性|实质性|业务相关)(?:的)?(?:配置)?(?:改动|变更|调整|变化|修改)"
+        r"|(?:期间|区间内|故障窗口内|采样间)(?:始终|全程|均)?(?:没有|未发生|无)(?:任何)?配置(?:改动|变更|变化)"
+        r"|(?:排除|排除了)配置(?:变更|改动)(?:是|为|导致|引起|造成)"
+    )
+    texts = [item.text for group in (advice.facts, advice.hypotheses, advice.counterevidence, advice.next_checks)
+             for item in group] + advice.missing_evidence
+    for text in texts:
+        for claim in overclaim.finditer(text):
+            if not re.search(r"(?:不能|无法|不足以|尚不能)(?:断定|确定|证明|确认)?$", text[:claim.start()]):
+                raise SamplingAdviceError("Unsupported no-change verdict")
+
+
 def cross_vrf_gap(report):
     return report["mapping"] == "unproven" and report["mapping_context"]["reason"] == "other_vrf_only"
 
@@ -142,6 +174,16 @@ def analyze(report):
             "evidence_ids 引用其他 VRF 的路由。请自主给出反证、缺口、目标 VRF 的只读核查步骤。"
             "不要断言两次中断是巧合、相互独立或由同一链路导致。next_checks 提出如何核对目标 VRF 的实际出接口。"
         )
+    refs = sampling_refs(report)
+    if refs:
+        version += "-samples-v2"
+        labels = sorted(ref_to_alias[r] for r in refs) if structured else sorted(refs)
+        prompt += (
+            f" 两个快照能直接支持的配置结论仅是两端点间可见的接口描述差异。在反证或核查建议中逐字写「{SAMPLING_GAP}」，"
+            f"该条同时引用 {', '.join(labels)}。指出应查两次采样之间的配置审计或提交记录。"
+            "即使两快照只有描述差异，期间仍可能发生临时变更并恢复，禁止据此断言无功能性配置改动或排除配置致因。"
+            "保留对上联端口或目标 VRF 实际出接口的首要核查建议。"
+        )
     headers = {"Content-Type": "application/json"}
     if token := os.getenv("AIOPS_QWEN_API_KEY"):
         headers["Authorization"] = "Bearer " + token
@@ -169,7 +211,12 @@ def analyze(report):
         except (ValueError, KeyError, IndexError, TypeError) as error:
             if attempt:
                 raise
-            if isinstance(error, CrossVrfAdviceError):
+            if isinstance(error, SamplingAdviceError):
+                payload["messages"][0]["content"] += (
+                    f" 上一版配置结论或双快照引用有误。明确写「{SAMPLING_GAP}」并同时引用两份配置，"
+                    "对观测间隔内的操作仅建议查审计记录。"
+                )
+            elif isinstance(error, CrossVrfAdviceError):
                 payload["messages"][0]["content"] += (
                     " 上一版跨 VRF 判词或其引用未通过校验。请引用异 VRF 路由，说明因果关系待查，并只建议补证。"
                 )
@@ -214,6 +261,8 @@ def request_advice(base, headers, payload, report, structured, facts, alias_to_r
             raise ValueError("Invalid advice citation")
     if report["mapping"] == "unproven" and not any(s.strip() for s in advice.missing_evidence):
         raise ValueError("Missing evidence gap")
+    if snapshot_refs := sampling_refs(report):
+        check_sampling_advice(advice, snapshot_refs)
     if cross_vrf_gap(report):
         check_cross_vrf_advice(advice, report)
     return {"status": "ready", "source": "local_model", "model_id": response.get("model") or payload["model"],
