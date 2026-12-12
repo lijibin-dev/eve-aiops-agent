@@ -48,6 +48,21 @@ async function check() {
       .filter({ has: page.getByRole("heading", { name: "日志时间线" }) });
     assert.equal(await timeline.locator("summary").count(), 5);
     assert.match(await page.locator(".endpoints").innerText(), /Ethernet5/);
+    if (process.argv.includes("--peer-removed")) {
+      assert.match(await page.locator(".diff pre").innerText(), /-    neighbor 192\.0\.2\.1 remote-as 65101/);
+      await page.getByText(/实际变更时刻及因果关系待查/).first().waitFor();
+      const history = page.locator(".analysis-history button");
+      await history.first().click();
+      const finding = page.locator("li").filter({ hasText: "该差异是邻居中断的竞争解释" }).first();
+      for (const [label, time] of [["事前配置", "09:40:00"], ["事后配置", "09:43:00"]]) {
+        await finding.getByRole("button", { name: label, exact: true }).click();
+        const focused = page.locator(".analysis-evidence details[open] summary:focus");
+        assert.ok((await focused.innerText()).includes(time));
+      }
+      assert.deepEqual(errors, []);
+      console.log("PASS peer removal, archived advice and both snapshot citations");
+      return;
+    }
     assert.match(await page.locator(".diff pre").innerText(), /\+  description uplink to lab-spine-a/);
     if (withQwen) {
       const analyses = "**/api/incidents/*/analyses?**";

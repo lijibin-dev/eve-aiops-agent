@@ -1,5 +1,6 @@
 """Derive an incident at the observation time, using stored evidence only."""
 import os
+import re
 from datetime import datetime, timezone
 from ipaddress import ip_address, ip_network
 
@@ -121,6 +122,30 @@ def config_at(incident_db, device, first, last):
     return {"review": review, "observations": [dict(before), dict(after)], **diff}
 
 
+def removed_peer_binding(cfg, vrf, peer):
+    """Match an explicit EOS remote-as binding in the incident peer's own VRF."""
+    if cfg["review"] != "competing_change":
+        return False
+    scope = [] if vrf == "default" else ["vrf " + vrf]
+    present = set()
+    for change in cfg["changes"]:
+        if change["category"] != "bgp":
+            continue
+        for side in ("before", "after"):
+            for line in change.get(side) or []:
+                if not isinstance(line, dict):
+                    continue
+                path = line["path"]
+                if not path or not path[0].startswith("router bgp "):
+                    continue
+                words = line["command"].split()
+                if (path[1:] == scope and len(words) == 4
+                        and words[:3] == ["neighbor", peer, "remote-as"]
+                        and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", words[3])):
+                    present.add(side)
+    return present == {"before"}
+
+
 def build(db, anchor, visible):
     device, at = anchor["device"], anchor["stamp"]
     rows = [dict(r) for r in db.execute(
@@ -149,6 +174,9 @@ def build(db, anchor, visible):
     primary = sorted((r for r in (down, anchor, port_up, bgp_up) if r), key=lambda r: (r["stamp"], r["id"]))
     first, last = primary[0]["stamp"], primary[-1]["stamp"]
     cfg = config_at(db, device, first, last)
+    if removed_peer_binding(cfg, anchor["vrf"], anchor["peer"]):
+        cfg["peer_assessment"] = (f'VRF {anchor["vrf"]} 邻居 {anchor["peer"]} 的显式 remote-as 配置在事前快照中存在，'
+                                  '事后快照中未见。该差异是邻居中断的竞争解释，实际变更时刻及因果关系待查。')
     snapshot = revision(db, first)
     context = mapping_context(snapshot, anchor, down, first, mapping)
     names = {d["id"]: d["name"] for d in snapshot["devices"]} if snapshot else {}

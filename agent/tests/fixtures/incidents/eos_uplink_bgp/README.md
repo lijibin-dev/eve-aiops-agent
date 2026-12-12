@@ -30,7 +30,7 @@ python -m unittest discover -s tests -p 'test_eos_uplink_replay.py' -v
 | clock_overlap | 单条设备时间误差上界改为 3 秒，采用计划中的保守区间规则，4 秒间隔的先后未定。 |
 | future_snapshot | 链路及路由观察晚于中断；事后端口对无法作为事前物理连接的证据。 |
 | missing_bgp_up | 只收到接口恢复，BGP 恢复仍待观察。 |
-| peer_removed | 事后配置额外删除目标邻居，差异应进入竞争解释，并引用前后版本。 |
+| peer_removed | 保持接口描述不变，事后快照仅缺少 BLUE 目标邻居的显式 remote-as 行，差异应进入竞争解释，并引用前后版本。 |
 
 ## 后续事件详情与研判验收
 

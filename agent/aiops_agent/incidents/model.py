@@ -63,7 +63,8 @@ def observed_facts(report):
         first, last = [iso(row["observed_at"]) for row in cfg["observations"]]
         finding = {"description_only": "仅接口描述有差异", "unchanged": "两次观察配置相同",
                    "competing_change": "存在需要核对的配置变更"}[cfg["review"]]
-        add(f'配置采样于 {first} 和 {last}，{finding}；实际变更时刻未知。',
+        finding = cfg.get("peer_assessment") or f"{finding}；实际变更时刻未知。"
+        add(f'配置采样于 {first} 和 {last}，{finding}',
             list(dict.fromkeys([cfg["before"]["fingerprint"], cfg["after"]["fingerprint"]])))
     return facts
 
@@ -105,6 +106,24 @@ def check_sampling_advice(advice, refs):
         for claim in overclaim.finditer(text):
             if not re.search(r"(?:不能|无法|不足以|尚不能)(?:断定|确定|证明|确认)?$", text[:claim.start()]):
                 raise SamplingAdviceError("Unsupported no-change verdict")
+
+
+def check_peer_advice(advice, report):
+    peer_assessment = report["config"]["peer_assessment"]
+    cfg_refs = {report["config"][side]["fingerprint"] for side in ("before", "after")}
+    if not any(item.text == peer_assessment and cfg_refs <= set(item.evidence_ids)
+               for item in advice.counterevidence):
+        raise ValueError("Missing cited peer configuration alternative")
+    if not any(re.search(r"审计|提交记录|命令记录|变更记录", item.text) for item in advice.next_checks):
+        raise ValueError("Missing configuration history check")
+    # The correct caveat in one field cannot qualify an affirmative verdict elsewhere.
+    statements = [item.text for group in (advice.facts, advice.hypotheses, advice.counterevidence, advice.next_checks)
+                  for item in group] + advice.missing_evidence
+    for sentence in statements:
+        for clause in re.split(r"[，,。；;！？!?]", sentence):
+            verdict = re.search(r"导致|造成|引发|触发|根因(?:是|为)|(?:光模块|线缆|光纤|端口)(?:已(?:经)?|确实)?(?:损坏|断裂)|(?:确认|确定|证实).{0,12}(?:损坏|故障)", clause)
+            if verdict and not re.search(r"可能|是否|待查|尚待|无法|不足以|不能|排查|假设|核对", clause[:verdict.start()]):
+                raise ValueError("Unsupported causal verdict despite competing configuration evidence")
 
 
 def cross_vrf_gap(report):
@@ -184,6 +203,16 @@ def analyze(report):
             "即使两快照只有描述差异，期间仍可能发生临时变更并恢复，禁止据此断言无功能性配置改动或排除配置致因。"
             "保留对上联端口或目标 VRF 实际出接口的首要核查建议。"
         )
+    if report["mapping"] == "supported" and refs:
+        version += "-hyp-v1"
+        prompt += " hypotheses 的每项原因假设必须明确标记为可能或待证，光模块或线缆的状态需要额外观测。"
+    if peer_assessment := report["config"].get("peer_assessment"):
+        version += "-peer-v1"
+        refs = [report["config"][side]["fingerprint"] for side in ("before", "after")]
+        labels = [ref_to_alias[r] for r in refs] if structured else refs
+        prompt += (f" counterevidence 包含逐字判词「{peer_assessment}」，同时引用 {', '.join(labels)}。"
+                   "next_checks 须建议核对配置审计或提交记录，再与接口和邻居日志时间对齐。正文直接写事件名，编号仅放入 evidence_ids。"
+                   "hypotheses 每项用“可能”说明待证解释，禁止使用“导致、造成、引发、触发、根因是”等因果断言。光模块损坏不能确诊。")
     headers = {"Content-Type": "application/json"}
     if token := os.getenv("AIOPS_QWEN_API_KEY"):
         headers["Authorization"] = "Bearer " + token
@@ -207,6 +236,8 @@ def analyze(report):
             advice = request_advice(base, headers, payload, report, structured, facts, alias_to_ref)
             if cross_vrf_gap(report):
                 advice["hypotheses_source"] = "cross_vrf_evidence_rule"
+            if report["config"].get("peer_assessment"):
+                advice["peer_assessment_source"] = "config_snapshot_rule"
             return {**advice, "prompt_version": version}
         except (ValueError, KeyError, IndexError, TypeError) as error:
             if attempt:
@@ -261,8 +292,14 @@ def request_advice(base, headers, payload, report, structured, facts, alias_to_r
             raise ValueError("Invalid advice citation")
     if report["mapping"] == "unproven" and not any(s.strip() for s in advice.missing_evidence):
         raise ValueError("Missing evidence gap")
+    if report["config"].get("peer_assessment"):
+        check_peer_advice(advice, report)
     if snapshot_refs := sampling_refs(report):
         check_sampling_advice(advice, snapshot_refs)
+        if report["mapping"] == "supported" and any(
+            not re.search(r"可能|或许|疑似|是否|待证|待查|待核实|有待验证", item.text) for item in advice.hypotheses
+        ):
+            raise SamplingAdviceError("Unqualified hypothesis for an observed uplink flap")
     if cross_vrf_gap(report):
         check_cross_vrf_advice(advice, report)
     return {"status": "ready", "source": "local_model", "model_id": response.get("model") or payload["model"],

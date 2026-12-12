@@ -1,0 +1,232 @@
+[
+  {
+    "incident": "leaf-102",
+    "vrf": "BLUE",
+    "mapping": "supported",
+    "elapsed_seconds": 22.56,
+    "evidence_ids": [
+      "leaf-101",
+      "leaf-102",
+      "leaf-103",
+      "leaf-104",
+      "spine-201",
+      "8b8ae66b-f486-5168-a73d-f2658bd6d3ed",
+      "4ae54253-307d-5743-8148-1de1e8ab4a92",
+      "dde87b7d3f05acbc39afc5f38e6a44a7f4faa3aedcb2a10769632c00e5342881",
+      "1be2120f691297e3dd0bfac566cc274235f79b406edf24ec38f3674344284405"
+    ],
+    "advice": {
+      "status": "ready",
+      "source": "local_model",
+      "model_id": "local-chat",
+      "job_id": "9ae855d6-fb18-4c17-bb0d-cc76f0841133",
+      "facts_source": "observations",
+      "facts": [
+        {
+          "text": "2026-12-11T09:41:58Z · lab-leaf-a · Ethernet1 · 接口中断",
+          "evidence_ids": [
+            "leaf-101"
+          ]
+        },
+        {
+          "text": "2026-12-11T09:41:58.500000Z · lab-spine-a · Ethernet5 · 接口中断",
+          "evidence_ids": [
+            "spine-201"
+          ]
+        },
+        {
+          "text": "2026-12-11T09:42:02Z · lab-leaf-a · VRF BLUE 邻居 192.0.2.1 · BGP 中断",
+          "evidence_ids": [
+            "leaf-102"
+          ]
+        },
+        {
+          "text": "2026-12-11T09:42:09Z · lab-leaf-a · Ethernet1 · 接口恢复",
+          "evidence_ids": [
+            "leaf-103"
+          ]
+        },
+        {
+          "text": "2026-12-11T09:42:18Z · lab-leaf-a · VRF BLUE 邻居 192.0.2.1 · BGP 会话已建立",
+          "evidence_ids": [
+            "leaf-104"
+          ]
+        },
+        {
+          "text": "故障前快照：VRF BLUE 的直连路由 192.0.2.0/31 与 LLDP 共同指向 lab-leaf-a Ethernet1 ↔ lab-spine-a Ethernet5。",
+          "evidence_ids": [
+            "8b8ae66b-f486-5168-a73d-f2658bd6d3ed",
+            "4ae54253-307d-5743-8148-1de1e8ab4a92"
+          ]
+        },
+        {
+          "text": "配置采样于 2026-12-11T09:40:00Z 和 2026-12-11T09:43:00Z，仅接口描述有差异；实际变更时刻未知。",
+          "evidence_ids": [
+            "dde87b7d3f05acbc39afc5f38e6a44a7f4faa3aedcb2a10769632c00e5342881",
+            "1be2120f691297e3dd0bfac566cc274235f79b406edf24ec38f3674344284405"
+          ]
+        }
+      ],
+      "hypotheses": [
+        {
+          "text": "lab-leaf-a Ethernet1 与 lab-spine-a Ethernet5 之间的物理链路可能因光模块或线缆瞬断导致接口中断，进而引发 VRF BLUE 中 BGP 邻居 192.0.2.1 中断，该假设待证，光模块或线缆的状态需要额外观测。",
+          "evidence_ids": [
+            "leaf-101",
+            "spine-201",
+            "leaf-102"
+          ]
+        },
+        {
+          "text": "lab-leaf-a Ethernet1 或 lab-spine-a Ethernet5 可能在两次采样之间发生了临时配置变更并随后恢复，该假设待证。",
+          "evidence_ids": [
+            "dde87b7d3f05acbc39afc5f38e6a44a7f4faa3aedcb2a10769632c00e5342881",
+            "1be2120f691297e3dd0bfac566cc274235f79b406edf24ec38f3674344284405"
+          ]
+        }
+      ],
+      "counterevidence": [
+        {
+          "text": "故障前快照（E6、E7）确认 Ethernet1 ↔ Ethernet5 的映射关系，但故障后未提供 LLDP 或直连路由重新建立的证据，无法确认恢复后链路映射未发生变化。",
+          "evidence_ids": [
+            "8b8ae66b-f486-5168-a73d-f2658bd6d3ed",
+            "4ae54253-307d-5743-8148-1de1e8ab4a92",
+            "leaf-103",
+            "leaf-104"
+          ]
+        },
+        {
+          "text": "两次采样之间的配置变更仍待查。",
+          "evidence_ids": [
+            "dde87b7d3f05acbc39afc5f38e6a44a7f4faa3aedcb2a10769632c00e5342881",
+            "1be2120f691297e3dd0bfac566cc274235f79b406edf24ec38f3674344284405"
+          ]
+        }
+      ],
+      "missing_evidence": [
+        "lab-leaf-a Ethernet1 与 lab-spine-a Ethernet5 光模块收发光功率及线缆状态观测数据",
+        "两次采样之间（09:40:00Z–09:43:00Z）的配置审计日志或提交记录",
+        "故障恢复后 Ethernet1 ↔ Ethernet5 的 LLDP 邻居确认及 VRF BLUE 直连路由重新建立证据"
+      ],
+      "next_checks": [
+        {
+          "text": "首要核查 lab-leaf-a Ethernet1 及 lab-spine-a Ethernet5 在 VRF BLUE 下的实际出接口与对端邻居关系是否在恢复后重新建立，确认 LLDP 和直连路由 192.0.2.0/31 状态。",
+          "evidence_ids": [
+            "8b8ae66b-f486-5168-a73d-f2658bd6d3ed",
+            "4ae54253-307d-5743-8148-1de1e8ab4a92",
+            "leaf-103",
+            "leaf-104"
+          ]
+        },
+        {
+          "text": "调取两次采样之间（09:40:00Z–09:43:00Z）的配置审计或提交记录，排查是否存在临时变更并恢复的情况。",
+          "evidence_ids": [
+            "dde87b7d3f05acbc39afc5f38e6a44a7f4faa3aedcb2a10769632c00e5342881",
+            "1be2120f691297e3dd0bfac566cc274235f79b406edf24ec38f3674344284405"
+          ]
+        }
+      ],
+      "prompt_version": "eos-uplink-schema-v1-samples-v2-hyp-v1"
+    },
+    "evidence_revision": "716f6e37aebccd17ebcbb930becc8e22a982de470dbc8eb416e9de7b7d497669"
+  },
+  {
+    "incident": "red-leaf-102",
+    "vrf": "RED",
+    "mapping": "unproven",
+    "elapsed_seconds": 16.13,
+    "evidence_ids": [
+      "leaf-101",
+      "red-leaf-102",
+      "leaf-103",
+      "red-leaf-104",
+      "4ae54253-307d-5743-8148-1de1e8ab4a92",
+      "dde87b7d3f05acbc39afc5f38e6a44a7f4faa3aedcb2a10769632c00e5342881",
+      "1be2120f691297e3dd0bfac566cc274235f79b406edf24ec38f3674344284405"
+    ],
+    "advice": {
+      "status": "ready",
+      "source": "local_model",
+      "model_id": "local-chat",
+      "job_id": "16ad6023-c1a6-4c48-b9b9-2497cc7b5ac8",
+      "facts_source": "observations",
+      "facts": [
+        {
+          "text": "2026-12-11T09:41:58Z · lab-leaf-a · Ethernet1 · 接口中断",
+          "evidence_ids": [
+            "leaf-101"
+          ]
+        },
+        {
+          "text": "2026-12-11T09:42:02Z · lab-leaf-a · VRF RED 邻居 192.0.2.1 · BGP 中断",
+          "evidence_ids": [
+            "red-leaf-102"
+          ]
+        },
+        {
+          "text": "2026-12-11T09:42:09Z · lab-leaf-a · Ethernet1 · 接口恢复",
+          "evidence_ids": [
+            "leaf-103"
+          ]
+        },
+        {
+          "text": "2026-12-11T09:42:18Z · lab-leaf-a · VRF RED 邻居 192.0.2.1 · BGP 会话已建立",
+          "evidence_ids": [
+            "red-leaf-104"
+          ]
+        },
+        {
+          "text": "同期直连路由 192.0.2.0/31 属于 VRF BLUE，端口 Ethernet1；不能证明 VRF RED 的邻居经过该端口。",
+          "evidence_ids": [
+            "4ae54253-307d-5743-8148-1de1e8ab4a92"
+          ]
+        },
+        {
+          "text": "配置采样于 2026-12-11T09:40:00Z 和 2026-12-11T09:43:00Z，仅接口描述有差异；实际变更时刻未知。",
+          "evidence_ids": [
+            "dde87b7d3f05acbc39afc5f38e6a44a7f4faa3aedcb2a10769632c00e5342881",
+            "1be2120f691297e3dd0bfac566cc274235f79b406edf24ec38f3674344284405"
+          ]
+        }
+      ],
+      "hypotheses": [
+        {
+          "text": "缺少目标 VRF 中该邻居到出接口的映射，上联中断与 BGP 邻居中断的因果关系待查。",
+          "evidence_ids": [
+            "4ae54253-307d-5743-8148-1de1e8ab4a92"
+          ]
+        }
+      ],
+      "counterevidence": [
+        {
+          "text": "两次采样之间的配置变更仍待查，应调取 09:40:00Z 至 09:43:00Z 之间的配置审计或提交记录，即使两快照仅有描述差异，期间仍可能发生临时变更并恢复，不能据此排除配置致因。",
+          "evidence_ids": [
+            "dde87b7d3f05acbc39afc5f38e6a44a7f4faa3aedcb2a10769632c00e5342881",
+            "1be2120f691297e3dd0bfac566cc274235f79b406edf24ec38f3674344284405"
+          ]
+        }
+      ],
+      "missing_evidence": [
+        "VRF RED 中邻居 192.0.2.1 的实际出接口映射（BGP update-source、静态路由或递归下一跳指向）",
+        "09:40:00Z 至 09:43:00Z 之间的配置审计日志或提交记录"
+      ],
+      "next_checks": [
+        {
+          "text": "在 lab-leaf-a 上只读执行 show ip route vrf RED 192.0.2.1 及 show bgp vrf RED neighbors 192.0.2.1，确认该邻居的实际出接口是否为 Ethernet1 或其他端口。",
+          "evidence_ids": [
+            "4ae54253-307d-5743-8148-1de1e8ab4a92"
+          ]
+        },
+        {
+          "text": "调取两次配置采样之间的配置审计或提交记录，核实是否存在已恢复的临时变更。",
+          "evidence_ids": [
+            "dde87b7d3f05acbc39afc5f38e6a44a7f4faa3aedcb2a10769632c00e5342881",
+            "1be2120f691297e3dd0bfac566cc274235f79b406edf24ec38f3674344284405"
+          ]
+        }
+      ],
+      "hypotheses_source": "cross_vrf_evidence_rule",
+      "prompt_version": "eos-uplink-schema-vrf-v2-samples-v2"
+    },
+    "evidence_revision": "2aca5730ceff4983b5eb2f9b6f56b73858dfc5de7169e96e8c4a9bfc915dcd74"
+  }
+]

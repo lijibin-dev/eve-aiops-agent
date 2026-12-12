@@ -1,0 +1,136 @@
+{
+  "incident": "leaf-102",
+  "vrf": "BLUE",
+  "mapping": "supported",
+  "elapsed_seconds": 21.35,
+  "evidence_ids": [
+    "leaf-101",
+    "leaf-102",
+    "leaf-103",
+    "leaf-104",
+    "spine-201",
+    "8b8ae66b-f486-5168-a73d-f2658bd6d3ed",
+    "4ae54253-307d-5743-8148-1de1e8ab4a92",
+    "dde87b7d3f05acbc39afc5f38e6a44a7f4faa3aedcb2a10769632c00e5342881",
+    "cd5e9d1bd2db20a8d89b67436ac9a9161cee6040572b55fdd600b5b6ced85983"
+  ],
+  "advice": {
+    "status": "ready",
+    "source": "local_model",
+    "model_id": "local-chat",
+    "job_id": "81ecf4c9-c1f3-4a90-bcde-46adbd7ca3d2",
+    "facts_source": "observations",
+    "facts": [
+      {
+        "text": "2026-12-11T09:41:58Z · lab-leaf-a · Ethernet1 · 接口中断",
+        "evidence_ids": [
+          "leaf-101"
+        ]
+      },
+      {
+        "text": "2026-12-11T09:41:58.500000Z · lab-spine-a · Ethernet5 · 接口中断",
+        "evidence_ids": [
+          "spine-201"
+        ]
+      },
+      {
+        "text": "2026-12-11T09:42:02Z · lab-leaf-a · VRF BLUE 邻居 192.0.2.1 · BGP 中断",
+        "evidence_ids": [
+          "leaf-102"
+        ]
+      },
+      {
+        "text": "2026-12-11T09:42:09Z · lab-leaf-a · Ethernet1 · 接口恢复",
+        "evidence_ids": [
+          "leaf-103"
+        ]
+      },
+      {
+        "text": "2026-12-11T09:42:18Z · lab-leaf-a · VRF BLUE 邻居 192.0.2.1 · BGP 会话已建立",
+        "evidence_ids": [
+          "leaf-104"
+        ]
+      },
+      {
+        "text": "故障前快照：VRF BLUE 的直连路由 192.0.2.0/31 与 LLDP 共同指向 lab-leaf-a Ethernet1 ↔ lab-spine-a Ethernet5。",
+        "evidence_ids": [
+          "8b8ae66b-f486-5168-a73d-f2658bd6d3ed",
+          "4ae54253-307d-5743-8148-1de1e8ab4a92"
+        ]
+      },
+      {
+        "text": "配置采样于 2026-12-11T09:40:00Z 和 2026-12-11T09:43:00Z，VRF BLUE 邻居 192.0.2.1 的显式 remote-as 配置在事前快照中存在，事后快照中未见。该差异是邻居中断的竞争解释，实际变更时刻及因果关系待查。",
+        "evidence_ids": [
+          "dde87b7d3f05acbc39afc5f38e6a44a7f4faa3aedcb2a10769632c00e5342881",
+          "cd5e9d1bd2db20a8d89b67436ac9a9161cee6040572b55fdd600b5b6ced85983"
+        ]
+      }
+    ],
+    "hypotheses": [
+      {
+        "text": "lab-leaf-a Ethernet1 与 lab-spine-a Ethernet5 之间的物理链路可能因光模块或线缆异常出现短暂中断，随后自行恢复。",
+        "evidence_ids": [
+          "leaf-101",
+          "spine-201",
+          "leaf-103"
+        ]
+      },
+      {
+        "text": "VRF BLUE 中邻居 192.0.2.1 的显式 remote-as 配置可能在故障窗口前后被移除，该配置变更可能是 BGP 会话中断的竞争解释。",
+        "evidence_ids": [
+          "dde87b7d3f05acbc39afc5f38e6a44a7f4faa3aedcb2a10769632c00e5342881",
+          "cd5e9d1bd2db20a8d89b67436ac9a9161cee6040572b55fdd600b5b6ced85983"
+        ]
+      }
+    ],
+    "counterevidence": [
+      {
+        "text": "VRF BLUE 邻居 192.0.2.1 的显式 remote-as 配置在事前快照中存在，事后快照中未见。该差异是邻居中断的竞争解释，实际变更时刻及因果关系待查。",
+        "evidence_ids": [
+          "dde87b7d3f05acbc39afc5f38e6a44a7f4faa3aedcb2a10769632c00e5342881",
+          "cd5e9d1bd2db20a8d89b67436ac9a9161cee6040572b55fdd600b5b6ced85983"
+        ]
+      },
+      {
+        "text": "接口中断与对端接口中断几乎同时发生，无法仅凭时序排除物理层故障作为独立原因。",
+        "evidence_ids": [
+          "leaf-101",
+          "spine-201"
+        ]
+      }
+    ],
+    "missing_evidence": [
+      "缺少配置变更审计日志或提交记录，无法确认 remote-as 配置被移除的确切时刻及操作者。",
+      "缺少 Ethernet1 光模块 DDM 读数或接口错误计数器，无法确诊物理层故障原因。"
+    ],
+    "next_checks": [
+      {
+        "text": "核对 lab-leaf-a 的配置审计或提交记录，确认 VRF BLUE 邻居 192.0.2.1 的 remote-as 配置变更的确切时间戳与操作来源。",
+        "evidence_ids": [
+          "dde87b7d3f05acbc39afc5f38e6a44a7f4faa3aedcb2a10769632c00e5342881",
+          "cd5e9d1bd2db20a8d89b67436ac9a9161cee6040572b55fdd600b5b6ced85983"
+        ]
+      },
+      {
+        "text": "将配置变更时间与 Ethernet1 接口日志及 BGP 邻居状态变化日志进行时间对齐，判断配置移除与接口中断之间是否存在因果先后关系。",
+        "evidence_ids": [
+          "leaf-101",
+          "leaf-102",
+          "leaf-103",
+          "leaf-104",
+          "dde87b7d3f05acbc39afc5f38e6a44a7f4faa3aedcb2a10769632c00e5342881",
+          "cd5e9d1bd2db20a8d89b67436ac9a9161cee6040572b55fdd600b5b6ced85983"
+        ]
+      }
+    ],
+    "peer_assessment_source": "config_snapshot_rule",
+    "prompt_version": "eos-uplink-schema-v1-peer-v1"
+  },
+  "public_diff": [
+    "@@ -1,3 +1,2 @@",
+    " router bgp 65100",
+    "   vrf BLUE",
+    "-    neighbor 192.0.2.1 remote-as 65101"
+  ],
+  "evidence_revision": "6dbf40e534b179e2e44818f11a174a4c80b37fb0855703b1bb814c0084e82d99"
+}

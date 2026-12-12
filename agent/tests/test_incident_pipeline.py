@@ -1,4 +1,5 @@
 """Exercise production ingestion, historical selection, config store and HTTP routes."""
+from copy import deepcopy
 from io import BytesIO
 import json
 import os
@@ -14,6 +15,7 @@ from fastapi.testclient import TestClient
 from aiops_agent import config_history
 from aiops_agent.incidents import model, store, worker
 from aiops_agent.incidents.api import router
+from aiops_agent.incidents.detail import removed_peer_binding
 from replay_eos_uplink import FIXTURE, load_inputs, replay
 
 GOLD = json.loads((FIXTURE / "expected.json").read_text())
@@ -25,8 +27,6 @@ def seed(name, received_at=None):
     leaf = SimpleNamespace(**case["devices"][0], platform="arista_eos")
     for item in case["config_observations"]:
         raw = (FIXTURE / item["file"]).read_text()
-        if name == "peer_removed" and item["file"] == "leaf-after.cfg":
-            raw = raw.replace("      neighbor 192.0.2.1 remote-as 65101\n", "")
         with patch.object(config_history.time, "time", return_value=datetime.fromisoformat(item["observed_at"]).timestamp()):
             config_history.record_backup(leaf, raw, exercise_id=case["case_id"])
     topo = bundle["topology"]
@@ -157,15 +157,17 @@ class PipelineTests(unittest.TestCase):
                 "AIOPS_QWEN_OUTPUT_MODE": mode,
             }):
                 check = sampling_check(report, mode)
-                def reply(text, check_item):
+                def reply(text, check_item, hypothesis=None):
                     cite = {"text": text, "evidence_ids": check["evidence_ids"]}
-                    advice = {"facts": [cite], "next_checks": [check_item], "hypotheses": [],
+                    advice = {"facts": [cite], "next_checks": [check_item],
+                              "hypotheses": [{**cite, "text": hypothesis}] if hypothesis else [],
                               "counterevidence": [cite], "missing_evidence": []}
                     return {"choices": [{"message": {"content": json.dumps(advice)}}]}
                 good = "两次采样点可见的差异仅在接口描述。"
                 initial = client.get(url).json()
                 for bad in (reply("配置采样仅显示接口描述变更，无功能性配置改动。", check),
                             reply("故障窗口内未发生配置变更。", check),
+                            reply(good, check, "光模块损坏导致 BGP 中断。"),
                             reply(good, {**check, "text": "核对接口错误计数。"}),
                             reply(good, {**check, "evidence_ids": check["evidence_ids"][:1]})):
                     with patch.object(model, "complete", return_value=bad) as infer:
@@ -182,7 +184,43 @@ class PipelineTests(unittest.TestCase):
         self.run_case("future_snapshot")
 
     def test_competing_config(self):
-        self.run_case("peer_removed")
+        client = self.run_case("peer_removed")
+        url = "/api/incidents/leaf-102"
+        report = client.get(url).json()
+        cfg = report["config"]
+        change, = cfg["changes"]
+        self.assertIn("-    neighbor 192.0.2.1 remote-as 65101", change["public_diff"])
+        self.assertFalse(removed_peer_binding(cfg, "RED", report["neighbor"]))
+        self.assertFalse(removed_peer_binding(cfg, "BLUE", "192.0.2.2"))
+        modified = deepcopy(cfg)
+        modified["changes"][0]["after"].append({**change["before"][-1], "command": "neighbor 192.0.2.1 remote-as 65200"})
+        self.assertFalse(removed_peer_binding(modified, "BLUE", report["neighbor"]))
+        refs = [cfg[side]["fingerprint"] for side in ("before", "after")]
+        for mode in ("prompt", "json_schema"):
+            with self.subTest(mode=mode), patch.dict(os.environ, {
+                "AIOPS_QWEN_BASE_URL": "http://localhost/v1", "AIOPS_QWEN_MODEL": "stub",
+                "AIOPS_QWEN_OUTPUT_MODE": mode,
+            }):
+                labels = [f"E{report['evidence_ids'].index(ref) + 1}" for ref in refs] if mode == "json_schema" else refs
+                finding = {"text": cfg["peer_assessment"], "evidence_ids": labels}
+                check = {"text": "核对配置提交记录和接口日志。", "evidence_ids": labels}
+                good = {"facts": [finding], "counterevidence": [finding], "hypotheses": [],
+                        "missing_evidence": [], "next_checks": [check]}
+                invalid = [
+                    {**good, "counterevidence": []},
+                    {**good, "counterevidence": [{**finding, "evidence_ids": labels[:1]}]},
+                    {**good, "hypotheses": [{**check, "text": "配置删除导致 BGP 中断。"}]},
+                    {**good, "hypotheses": [{**check, "text": "光模块已经损坏。"}]},
+                    {**good, "next_checks": [{**check, "text": "检查接口。"}]},
+                ]
+                history = client.get(url + "/analyses").json()
+                for sample in invalid:
+                    with patch.object(model, "complete", return_value={"choices": [{"message": {"content": json.dumps(sample)}}]}):
+                        self.assertEqual(client.post(url + "/analyses").status_code, 502)
+                self.assertEqual(client.get(url + "/analyses").json(), history)
+                with patch.object(model, "complete", return_value={"choices": [{"message": {"content": json.dumps(good)}}]}):
+                    result = client.post(url + "/analyses").json()
+                self.assertEqual(result["counterevidence"][0]["evidence_ids"], refs)
 
     def test_clock_overlap(self):
         self.run_case("clock_overlap")

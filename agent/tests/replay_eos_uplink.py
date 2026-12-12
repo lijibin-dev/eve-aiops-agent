@@ -40,6 +40,10 @@ def load_inputs(variant):
         case["snapshot_at"] = "2026-12-11T09:42:30Z"
     elif variant == "missing_bgp_up":
         frames = [entry for entry in frames if entry["id"] != "leaf-104"]
+    if variant == "peer_removed":
+        for observation in case["config_observations"]:
+            if observation["file"] == "leaf-after.cfg":
+                observation["file"] = "leaf-after-peer-removed.cfg"
     return case, frames
 
 
@@ -68,14 +72,12 @@ def snapshot_evidence(case, devices):
     return asdict(snapshot), [asdict(p) for p in peers]
 
 
-def config_evidence(case, leaf, variant):
+def config_evidence(case, leaf):
     versions = []
     observations = []
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"AIOPS_CONFIG_HISTORY_PATH": tmp}):
         for item in case["config_observations"]:
             raw = (FIXTURE / item["file"]).read_text()
-            if variant == "peer_removed" and item["file"] == "leaf-after.cfg":
-                raw = raw.replace("      neighbor 192.0.2.1 remote-as 65101\n", "")
             stamp = datetime.fromisoformat(item["observed_at"]).timestamp()
             with patch.object(config_history.time, "time", return_value=stamp):
                 saved = config_history.record_backup(leaf, raw, exercise_id=case["case_id"])
@@ -108,7 +110,7 @@ def replay(variant="baseline"):
         "frames": frames,
         "topology": snapshot,
         "bgp_observation": {"device_id": leaf.id, "observed_at": snapshot["observed_at"], "peers": peers},
-        "config": config_evidence(case, leaf, variant),
+        "config": config_evidence(case, leaf),
     }
 
 

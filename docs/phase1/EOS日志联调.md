@@ -106,3 +106,20 @@ PYTHONPATH=. python tests/live_eos_pipeline.py --vector /path/to/vector --loki /
 后两条各自创建临时数据库和回环监听，运行实际 Vector 0.45.0 与 Loki 3.4.2。脚本发送五条合成设备报文、轮询生产 worker、通过 FastAPI 测试客户端查询生产路由并断言结果。结束后关闭进程并清理临时数据。正例映射到对端 Ethernet5；跨 VRF 反例无已证实端口。两次均使用隔离的合成配置观察和拓扑，本机不连接任何网络设备或模型。
 
 停用时停止 incident-worker、incident-vector 和 incident-loki，用原 Compose 文件重建 Agent。保留三个命名卷即可保留试点数据。
+
+## A05 邻居配置差异复核（2026-12-12）
+
+[Mac 上的 A05 事件](http://127.0.0.1:8767/incidents#leaf-102) 使用独立的合成数据。回放令牌为 `lab-replay`。[原 BLUE 和 RED 对照页](http://127.0.0.1:8766/incidents#leaf-102) 保留各自的分析历史。
+
+在配置差异卡片中展开 09:40 和 09:43 UTC 两次观察。接口描述相同，唯一差异位于 `router bgp 65100 / vrf BLUE` 下，后一次观察缺少 `neighbor 192.0.2.1 remote-as 65101`。平台按邻居地址和 VRF 匹配这条显式配置。快照无法给出操作时刻，也无法判断它与中断的因果关系。
+
+在分析历史中打开 `81ecf4c9`。真实端侧模型 `local-chat` 在 21.35 秒内给出结果，把配置移除与链路异常列为两种可能，建议核对配置审计的提交时间、操作来源，再与 Ethernet1 和 BGP 的状态变化日志对时。平台生成配置快照判词并校验双引用，模型生成核查步骤。已用 Chrome 从归档建议打开两份对应快照。实际现场根因与值班网工签评仍待补证。[本次推理与配置差异](evidence/a05-peer-removed.json) · [原 BLUE、RED 回归输出](evidence/a05-regression.json)
+
+从仓库根目录在配置好 Qwen 环境变量后可以重跑。命令在临时数据库中生成合成事件并打印真实结果。
+
+```sh
+cd agent
+PYTHONPATH=. ../.venv/bin/python tests/verify_qwen_cases.py --variant peer_removed
+```
+
+需要独立复核页时，可从同一目录运行 `PYTHONPATH=. ../.venv/bin/python tests/preview_incidents.py --variant peer_removed --with-qwen --port 8767 --state-dir ../data/mac-review/a05-state`。该命令使用本地回环地址，并在指定目录下为 A05 单独保存证据和分析历史。

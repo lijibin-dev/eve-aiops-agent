@@ -190,6 +190,7 @@ function config(d, sources) {
     el.append(notice("当前缺少可比版本。取得新观察后可刷新证据。"));
     return el;
   }
+  if (c.peer_assessment) el.append(notice(c.peer_assessment));
   const versions = node("div", undefined, "versions");
   for (const [i, v] of [c.before, c.after].entries()) {
     const obs = c.observations[i],
@@ -240,7 +241,7 @@ function showAdvice(result, sources) {
   body.append(notice(result.model_id + " · 任务 " + result.job_id));
   const groups = [
     ["next_checks", "建议核查顺序"], ["hypotheses", result.hypotheses_source === "cross_vrf_evidence_rule" ? "跨 VRF 证据判定" : "原因假设"],
-    ["counterevidence", "反证"], ["missing_evidence", "待补证据"],
+    ["counterevidence", result.peer_assessment_source ? "反证与配置快照判定" : "反证"], ["missing_evidence", "待补证据"],
     ["facts", result.facts_source === "observations" ? "平台观测事实" : "模型引用的事实"],
   ];
   for (const [field, heading] of groups) {
