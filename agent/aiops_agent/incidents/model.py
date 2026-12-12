@@ -127,13 +127,17 @@ def analyze(report):
             )
 
 
-def request_advice(base, headers, payload, report, structured, facts, alias_to_ref):
+def complete(base, headers, payload):
     req = Request(base + "/chat/completions", data=json.dumps(payload).encode(), headers=headers)
     with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=60) as res:
         body = res.read(131073)
     if len(body) > 131072:
         raise ValueError("Oversize model response")
-    response = json.loads(body)
+    return json.loads(body)
+
+
+def request_advice(base, headers, payload, report, structured, facts, alias_to_ref):
+    response = complete(base, headers, payload)
     choice = response["choices"][0]
     if choice.get("finish_reason") == "length":
         raise ValueError("Incomplete local model response")
